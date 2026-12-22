@@ -9,6 +9,10 @@ pub fn Vocab.format(v: Vocab, x: Value) -> str {
         out.push("%")
         return out
     }
+    if v.dim(x.unit) is .Clock {
+        push_clock(mut out, x.n)
+        return out
+    }
     if x.span {
         push_span(v, mut out, x)
         return out
@@ -26,6 +30,23 @@ pub fn Vocab.format(v: Vocab, x: Value) -> str {
         out.push(v.units[u].symbol)
     }
     out
+}
+
+/// A time of day on a 12-hour clock: `2:47 pm`, `9:05:30 am`.
+priv fn push_clock(mut out: str, secs: f64) {
+    let t = std.f64.rem_euclid(std.f64.round(secs), 86400.0).to_u64()
+    let h = t / 3600
+    let m = t % 3600 / 60
+    let s = t % 60
+    std.text.push_u64(mut out, if h % 12 == 0 { 12 } else { h % 12 })
+    push_two(mut out, m)
+    if s > 0 { push_two(mut out, s) }
+    out.push(if h < 12 { " am" } else { " pm" })
+}
+
+priv fn push_two(mut out: str, n: u64) {
+    out.push(if n < 10 { ":0" } else { ":" })
+    std.text.push_u64(mut out, n)
 }
 
 /// A duration in parts: `4 hr 54 min`, `2 days 3 hr`, `1 min 30.5 s`.

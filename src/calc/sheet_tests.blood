@@ -4,7 +4,8 @@ namespace napkin.calc
 priv fn answers(text: str) -> str {
     let v = Vocab.standard()
     let out: str = ""
-    let rs = calculate(v, text)
+    // 4:05 pm, so answers that read `now` are fixed.
+    let rs = calculate(v, text, 16.0 * 3600.0 + 5.0 * 60.0)
     for i in 0..rs.len() {
         if i > 0 { out.push(" | ") }
         out.push(rs[i].answer)
@@ -100,6 +101,78 @@ test "quantities side by side add up, and time parts make a duration" {
     assert answer("$5 3 apples") == "3"
 }
 
+test "times of day" {
+    assert answer("2:47PM") == "2:47 pm"
+    assert answer("2:47 pm") == "2:47 pm"
+    assert answer("14:30") == "2:30 pm"
+    assert answer("3pm") == "3:00 pm"
+    assert answer("12am") == "12:00 am"
+    assert answer("12:15 PM") == "12:15 pm"
+    assert answer("9:05:30 am") == "9:05:30 am"
+    assert answer("now") == "4:05 pm"
+    assert answer("2pm") == "2:00 pm"
+    assert answer("3p") == "3:00 pm"
+    assert answer("11a") == "11:00 am"
+    assert answer("2:47p") == "2:47 pm"
+    assert answer("10 p.m.") == "10:00 pm"
+    assert answer("noon") == "12:00 pm"
+    assert answer("midnight") == "12:00 am"
+    assert answer("noon - 9am") == "3 hr"
+    assert answer("2:47pm - 5pm") == "2 hr 13 min"
+    assert answer("3 p") == "3"
+    assert answer("3 apples") == "3"
+    assert answers("blood release = 2:47PM\nhours since blood release = now - blood release") == "2:47 pm | 1 hr 18 min"
+    assert answer("5pm - 9:30am") == "7 hr 30 min"
+    assert answer("2:47pm + 1h 15m") == "4:02 pm"
+    assert answer("11pm + 3 hours") == "2:00 am"
+    assert answer("3pm - 2:47pm in min") == "13 min"
+    assert answer("ratio 3:2") == "2"
+    assert answer("3:75 pm") == "75"
+}
+
+/// The answer for `text` evaluated at `now` seconds past midnight.
+priv fn at(now: f64, text: str) -> str { calculate(Vocab.standard(), text, now)[0].answer.clone() }
+
+test "noon and midnight mean their nearest occurrence" {
+    // At 11 pm, midnight is tonight; at 1 am it was last night.
+    assert at(23.0 * 3600.0, "midnight - now") == "1 hr"
+    assert at(3600.0, "now - midnight") == "1 hr"
+    assert at(23.0 * 3600.0, "midnight - 10pm") == "2 hr"
+    // Noon is ahead at 11 am and behind at 1 pm.
+    assert at(11.0 * 3600.0, "noon - now") == "1 hr"
+    assert at(13.0 * 3600.0, "now - noon") == "1 hr"
+    assert at(23.0 * 3600.0, "midnight") == "12:00 am"
+}
+
+priv fn suggest(sheet: str, before: str) -> str {
+    let rs = calculate(Vocab.standard(), sheet, -1.0)
+    completion(rs, rs.len(), before)
+}
+
+test "variable names complete after three typed characters" {
+    let sheet = "blood release = 2:47PM\nrent = 1200\nrental car = 80"
+    assert suggest(sheet, "hours since blo") == "od release"
+    assert suggest(sheet, "Blo") == "od release"
+    assert suggest(sheet, "blood ") == "release"
+    assert suggest(sheet, "now - blood re") == "lease"
+    assert suggest(sheet, "bl") == ""
+    assert suggest(sheet, "xblo") == ""
+    assert suggest(sheet, "blood release") == ""
+    // The nearest definition above wins.
+    assert suggest(sheet, "ren") == "tal car"
+    // Only variables above the line count.
+    let rs = calculate(Vocab.standard(), sheet, -1.0)
+    assert completion(rs, 0, "blo") == ""
+}
+
+test "lines that read the clock are marked live" {
+    let rs = calculate(Vocab.standard(), "start = 9am\nup = now - start\nup in min\n5 + 5", 36000.0)
+    assert !rs[0].live
+    assert rs[1].live
+    assert rs[2].live
+    assert !rs[3].live
+}
+
 test "kelvin K and thousand k stay apart" {
     assert answer("300 K in °C") == "26.85 °C"
     assert answer("300k") == "300,000"
@@ -148,7 +221,7 @@ test "formatting" {
 
 test "words are colored the way they were read" {
     let v = Vocab.standard()
-    let rs = calculate(v, "rent = 5 km in miles plus foo")
+    let rs = calculate(v, "rent = 5 km in miles plus foo", -1.0)
     let t = rs[0].tokens
     assert t[0].kind is .Variable
     assert t[2].kind is .Number

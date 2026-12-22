@@ -27,12 +27,20 @@ flights + hotel + food           $2,222.80
   are no exchange rates yet, so mixing currencies gives no answer.
 - Quantities written side by side add up: `4h 54m` is `4 hr 54 min`, `5 ft 3 in` is
   `5.25 ft`, and `1h20m + 45m` is `2 hr 5 min`. Next to a time, `m` means minutes.
+- Times of day: `2:47 PM`, `14:30`, `2pm`, `3p`, `noon`, `midnight` and `now`. Subtracting
+  two gives the time between them (`now - 2:47pm`), and adding a duration gives a time
+  (`9:30am + 1h 15m`). `noon` and `midnight` mean the nearest one, so at 11 pm `midnight`
+  is tonight and at 1 am it was last night. Lines that use them, or `now`, stay current
+  while the sheet is open.
 - Multipliers (`3k`, `2.5 million`, `2 dozen`), constants (`pi`, `e`) and functions (`sqrt`,
   `cbrt`, `round`, `floor`, `ceil`, `abs`, `ln`, `log`, `sin`...).
 - Variables, including multi-word names (`monthly rent = $1,200`), `prev` for the line above, and
   `sum`/`total` and `average` over the block of lines above (up to a blank line or heading).
 - Notes stay out of the way: other words are commentary (`3 apples + 4 apples`), and `label:`,
   `// comments`, `"quoted text"` and `# headings` are ignored.
+
+Typing the first three letters of a variable defined above shows the rest of its name;
+Tab or Right accepts it.
 
 The sheet saves itself to `~/Library/Application Support/Napkin/Sheet.txt`. Press
 Cmd-Shift-C to copy a picture of the lines on screen, down to the last one with text, as a

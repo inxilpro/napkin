@@ -25,6 +25,11 @@ pub struct Scope {
     pub vars: Map<str, Value>
     pub prev: Option<Value> = .None
     pub block: Vec<Value> = []
+    /// Seconds since local midnight when the sheet is calculated, for `now`; negative when
+    /// the time is unknown.
+    pub now: f64 = -1.0
+    /// Lowercased names of variables whose values came from `now`.
+    pub live: Vec<str> = []
 }
 
 pub fn Scope.new() -> Scope { Scope { vars: Map.new() } }
@@ -39,6 +44,7 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
         let t = toks[i]
         match t.kind {
             .Number => terms.push(.Val(Value.num(t.num)))
+            .Clock => terms.push(.Val(Value { n: t.num, unit: v.clock }))
             .Op => terms.push(.Op(t.num.to_u8()))
             .LParen => terms.push(.LParen)
             .RParen => terms.push(.RParen)
@@ -111,9 +117,23 @@ priv fn meaning_term(v: Vocab, scope: Scope, m: Meaning) -> Option<Term> {
         .Convert => .Some(.Convert)
         .Percent => .Some(.Percent)
         .Prev => if scope.prev is .Some(x) { .Some(.Val(x)) } else { .None }
+        .At(secs) => .Some(.Val(Value { n: nearest(scope.now, secs), unit: v.clock }))
+        .Now => if scope.now >= 0.0 { .Some(.Val(Value { n: scope.now, unit: v.clock })) } else { .None }
         .Sum => .Some(.Val(total(v, scope.block, false)))
         .Average => .Some(.Val(total(v, scope.block, true)))
     }
+}
+
+/// The occurrence of time of day `secs` nearest to `now`, as people mean `midnight`: at
+/// 11 pm it is tonight's, at 1 am last night's. The result may fall outside today
+/// (negative, or past 24 hours) so durations to it come out right.
+priv fn nearest(now: f64, secs: f64) -> f64 {
+    if now < 0.0 { return secs }
+    let best = secs
+    for day in [-86400.0f64, 86400.0] {
+        if (secs + day - now).abs() < (best - now).abs() { best = secs + day }
+    }
+    best
 }
 
 /// Sums the block's answers the way `+` would: plain numbers take the unit of the others
@@ -288,7 +308,8 @@ priv fn parse_prefix(v: Vocab, mut p: Parser) -> Option<Value> {
 /// Quantities written side by side add up: `4h 54m`, `5 ft 3 in`, `1 km 200 m`. Parts of a
 /// time become a duration that reads `4 hr 54 min`.
 priv fn beside(v: Vocab, mut p: Parser, x: Value) -> Value {
-    if x.unit == NO_UNIT || x.pct || v.dim(x.unit) is .Currency || v.dim(x.unit) is .Temperature { return x }
+    if x.unit == NO_UNIT || x.pct { return x }
+    match v.dim(x.unit) { .Currency | .Temperature | .Clock => return x, _ => {} }
     let .Some(.Val(n)) = peek(p) else { return x }
     if !(p.terms.get_cloned(p.pos + 1) is .Some(.Unit(_))) { return x }
     let save = p.pos

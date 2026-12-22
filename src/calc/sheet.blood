@@ -10,12 +10,18 @@ pub struct LineResult {
     pub answer: str = ""
     /// The line assigned a variable (`rent = $1,200`).
     pub assigned: bool = false
+    /// The variable's name as written, when the line assigned one.
+    pub name: str = ""
+    /// The answer reads the clock (`now`), so it goes stale as time passes.
+    pub live: bool = false
 }
 
-/// Evaluates every line of `text` from the top, the way the answer column shows it.
-pub fn calculate(v: Vocab, text: str) -> Vec<LineResult> {
+/// Evaluates every line of `text` from the top, the way the answer column shows it. `now`
+/// is the time of day in seconds since local midnight (negative when unknown).
+pub fn calculate(v: Vocab, text: str, now: f64) -> Vec<LineResult> {
     let out: Vec<LineResult> = []
     let scope = Scope.new()
+    scope.now = now
     let lines = text.split("\n")
     for line in lines {
         out.push(calculate_line(v, mut scope, line))
@@ -36,19 +42,63 @@ pub fn calculate_line(v: Vocab, mut scope: Scope, line: str) -> LineResult {
     let from = if assign > 0 { assign + 1 } else { 0 }
     let terms = classify(v, scope, line, mut toks, from)
     let value = evaluate(v, terms)
-    let r = LineResult { kind, tokens: toks, value }
+    let r = LineResult { kind, tokens: toks, value, live: reads_now(scope, line) }
     let .Some(x) = value else { return r }
     if assign > 0 {
         for i in 0..assign { r.tokens[i].kind = .Variable }
         let name: str = ""
         name.push(line[r.tokens[0].start..r.tokens[assign - 1].end])
+        if r.live { scope.live.push(ascii_lower(name)) }
         scope.vars.insert(ascii_lower(name), x)
         r.assigned = true
+        r.name = name
     }
     scope.prev = .Some(x)
     scope.block.push(x)
     r.answer = v.format(x)
     r
+}
+
+/// Whether `line` reads `now`, or a variable that did: the answer then changes with time.
+priv fn reads_now(scope: Scope, line: str) -> bool {
+    let lower = ascii_lower(line)
+    for word in ["now", "current time", "noon", "midday", "midnight"] {
+        if lower.contains(word) { return true }
+    }
+    for name in scope.live { if lower.contains(name) { return true } }
+    false
+}
+
+/// The rest of a variable name being typed at the end of `before` (the line up to the
+/// caret), from variables assigned on lines above `line`, nearest first; empty when none
+/// fits. The typed part starts at a word and needs three characters, so ordinary words
+/// rarely trigger it. `blo` suggests `od release` once `blood release = ...` exists.
+pub fn completion(rs: Vec<LineResult>, line: u64, before: str) -> str {
+    let lower = ascii_lower(before)
+    let n = lower.len()
+    let i: u64 = 0
+    while i + 3 <= n {
+        let starts_word = is_name_byte(lower.byte(i)) && (i == 0 || !is_name_byte(lower.byte(i - 1)))
+        if starts_word {
+            let typed: str = lower[i..n]
+            let k = std.num.min(line, rs.len())
+            while k > 0 {
+                k -= 1
+                let name = rs[k].name
+                if name.len() > typed.len() && ascii_lower(name).starts_with(typed) {
+                    let rest: str = ""
+                    rest.push(name[typed.len()..name.len()])
+                    return rest
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+priv fn is_name_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80
 }
 
 /// The index of `=` when the line starts with words and then `=` (`monthly rent = 1200`),

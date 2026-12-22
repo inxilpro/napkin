@@ -33,6 +33,7 @@ pub fn Vocab.convert(v: Vocab, x: Value, to: u32) -> Option<Value> {
 /// `a + b` (`sign` 1) or `a - b` (`sign` -1). Adding a percentage to a value scales it
 /// (`200 + 10%` is 220); units convert to the left side's unit.
 pub fn Vocab.add(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value> {
+    if v.dim(a.unit) is .Clock || v.dim(b.unit) is .Clock { return v.add_clock(a, b, sign) }
     if b.pct && !a.pct { return .Some(a.with_n(a.n * (1.0 + sign * b.n))) }
     if a.pct {
         if b.unit != NO_UNIT { return .None }
@@ -46,9 +47,27 @@ pub fn Vocab.add(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value> {
     .Some(Value { n: left.n + sign * same.n, unit: left.unit, span: a.span || b.span })
 }
 
+/// Times of day: `3pm - 2:47pm` is the time between them (in either order, as in Soulver),
+/// `2:47pm + 1h 15m` is a time of day (wrapping past midnight). Adding two times of day
+/// means nothing.
+priv fn Vocab.add_clock(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value> {
+    let a_clock = v.dim(a.unit) is .Clock
+    let b_clock = v.dim(b.unit) is .Clock
+    if a_clock && b_clock {
+        if sign > 0.0 { return .None }
+        return .Some(Value { n: (a.n - b.n).abs(), unit: v.unit_symbol("s"), span: true })
+    }
+    if b_clock && sign < 0.0 { return .None }
+    let (clock, span) = if a_clock { (a, b) } else { (b, a) }
+    if span.unit == NO_UNIT { return .None }
+    let secs = v.convert(span, v.unit_symbol("s"))?
+    .Some(Value { n: std.f64.rem_euclid(clock.n + sign * secs.n, 86400.0), unit: v.clock })
+}
+
 /// Multiplying by a percentage gives a plain number (`50% × 30` is 15). Two values with
 /// units do not multiply: Napkin has no compound units yet.
 pub fn Vocab.mul(v: Vocab, a: Value, b: Value) -> Option<Value> {
+    if v.dim(a.unit) is .Clock || v.dim(b.unit) is .Clock { return .None }
     if a.unit != NO_UNIT && b.unit != NO_UNIT { return .None }
     let unit = if a.unit != NO_UNIT { a.unit } else { b.unit }
     let _ = v
@@ -57,6 +76,7 @@ pub fn Vocab.mul(v: Vocab, a: Value, b: Value) -> Option<Value> {
 
 /// Dividing two values of one dimension gives a plain ratio (`1 km / 100 m` is 10).
 pub fn Vocab.div(v: Vocab, a: Value, b: Value) -> Option<Value> {
+    if v.dim(a.unit) is .Clock || v.dim(b.unit) is .Clock { return .None }
     if b.unit != NO_UNIT {
         if a.unit == NO_UNIT { return .None }
         let same = v.convert(b, a.unit)?

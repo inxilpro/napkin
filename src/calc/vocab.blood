@@ -2,7 +2,7 @@ namespace napkin.calc
 
 /// What a unit measures. Units convert only within one dimension.
 @derive(Copy, Eq)
-pub enum Dim { None, Length, Mass, Time, Data, Temperature, Volume, Area, Angle, Currency }
+pub enum Dim { None, Length, Mass, Time, Data, Temperature, Volume, Area, Angle, Currency, Clock }
 
 /// One unit. `factor` and `offset` take a value to the dimension's base unit:
 /// `base = value * factor + offset` (only temperatures need an offset).
@@ -41,6 +41,11 @@ pub enum Meaning {
     Percent
     /// The previous answer.
     Prev
+    /// The time of day when the sheet is calculated.
+    Now
+    /// A named time of day, in seconds since midnight (`noon`), meaning its occurrence
+    /// nearest to now.
+    At(f64)
     /// Totals of the answers above, back to the last blank line, heading or divider.
     Sum
     Average
@@ -56,6 +61,8 @@ pub struct Vocab {
     pub phrases: Map<str, Meaning>
     /// Units that read as another unit next to a value of that unit's dimension.
     pub rereads: Vec<Reread> = []
+    /// The unit of times of day (`2:47 pm`), in seconds since midnight.
+    pub clock: u32 = NO_UNIT
     /// The longest phrase, in words.
     pub max_words: u64
     /// Decimal places answers show (numbers below 1 keep two significant digits).
@@ -148,6 +155,13 @@ pub fn Vocab.standard() -> Vocab {
     v.unit("years", "yr, yrs, year, years", .Time, 31556952.0)
     v.reads_as("m", "min")
 
+    // Times of day. The lexer reads `2:47 pm`; `now` comes from the scope.
+    v.clock = v.units.len().to_u32()
+    v.units.push(UnitDef { symbol: "", dim: .Clock, factor: 1.0 })
+    v.words("now, time now, current time", .Now)
+    v.words("noon, midday", .At(43200.0))
+    v.words("midnight", .At(0.0))
+
     // Data (base: byte). kB, MB and GB are decimal; KiB, MiB and GiB are binary.
     v.unit("bits", "bit, bits", .Data, 0.125)
     v.unit("B", "=B, byte, bytes", .Data, 1.0)
@@ -239,7 +253,7 @@ pub fn Vocab.reads_as(mut v: Vocab, from: str, to: str) {
     if f != NO_UNIT && t != NO_UNIT { v.rereads.push(Reread { from: f, to: t }) }
 }
 
-priv fn Vocab.unit_symbol(v: Vocab, symbol: str) -> u32 {
+pub fn Vocab.unit_symbol(v: Vocab, symbol: str) -> u32 {
     for i in 1..v.units.len() { if v.units[i].symbol == symbol { return i.to_u32() } }
     NO_UNIT
 }

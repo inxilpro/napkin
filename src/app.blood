@@ -6,6 +6,8 @@ pub struct App {
     pub buf: napkin.edit.Buffer
     pub results: Vec<napkin.calc.LineResult> = []
     pub calc_rev: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    /// Some answer reads `now`, so the sheet recalculates as time passes.
+    pub live: bool = false
     /// First line shown; the view draws only the lines that fit.
     pub top: u64 = 0
     /// Lines that fit in the window, from the last window size.
@@ -16,6 +18,8 @@ pub struct App {
     /// The mouse button is down in the editor, so pointer moves extend the selection.
     pub pressing: bool = false
     pub caret_on: bool = true
+    /// The rest of a variable name being typed, shown after the caret; Tab or Right accepts.
+    pub suggest: str = ""
     /// Cmd-Shift-C asked for a picture of the sheet: frames hide the caret and selection
     /// while this is set, and the run loop copies the first one drawn that way.
     pub snap: Snap = .Off
@@ -39,6 +43,8 @@ pub enum Msg {
     Release
     Wheel { dy: f32 }
     Blink
+    /// Time passed: recalculate answers that read `now`.
+    Tick
     Save
 }
 
@@ -65,7 +71,7 @@ priv const WELCOME: str = """
     """
 
 /// Loads the sheet saved at quit, or the welcome sheet on first launch.
-pub fn App.load() -> App needs { std.sys.Fs, std.sys.Env } {
+pub fn App.load() -> App needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let path = sheet_path()
     let text = std.sys.Fs.read_text(path) ?? WELCOME
     let app = App { vocab: napkin.calc.Vocab.standard(), buf: napkin.edit.Buffer.new(text), path }
@@ -80,10 +86,20 @@ priv fn sheet_path() -> str needs { std.sys.Env } {
     "$home/Library/Application Support/Napkin/Sheet.txt"
 }
 
-pub fn App.recalculate(mut a: App) {
+pub fn App.recalculate(mut a: App) needs { std.sys.Clock } {
     if a.calc_rev == a.buf.rev { return }
-    a.results = napkin.calc.calculate(a.vocab, a.buf.text)
+    a.results = napkin.calc.calculate(a.vocab, a.buf.text, local_now())
     a.calc_rev = a.buf.rev
+    a.live = false
+    for r in a.results { if r.live { a.live = true } }
+}
+
+/// Seconds since local midnight to the whole minute (answers would show seconds that go
+/// stale between ticks), or -1 when the time zone can't be read.
+priv fn local_now() -> f64 needs { std.sys.Clock } {
+    let offset = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => return -1.0 }
+    let mins = (std.time.wall_ns() / 1_000_000_000 + offset) / 60
+    std.f64.rem_euclid(mins.to_f64() * 60.0, 86400.0)
 }
 
 /// Scrolls so the caret's line is on screen.
@@ -103,9 +119,16 @@ pub fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window(ui.app.MAIN, "Napkin", 760.0, 540.0)
     sh.on_change { info => .Window { info } }
     if a.focused { sh.every("blink", std.time.millis(530), .Blink) }
+    // Answers show minutes, so a quarter-minute refresh keeps `now` current.
+    if a.live { sh.every("tick", std.time.seconds(15), .Tick) }
 }
 
-pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native, std.sys.Fs } {
+pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let typing = match msg {
+        .Text { .. } => true
+        .Key { key, mods } => !mods.cmd && !mods.opt && (key is .Space || key is .Backspace)
+        _ => false
+    }
     match move msg {
         .Window { info } => {
             if info.focused && !a.focused { cmds.focus(ui.key(EDITOR)) }
@@ -116,6 +139,11 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
             return
         }
         .Blink => { a.caret_on = !a.caret_on; return }
+        .Tick => {
+            a.calc_rev = a.buf.rev + 1
+            a.recalculate()
+            return
+        }
         .Save => { a.save(); return }
         .Wheel { dy } => {
             a.wheel += dy
@@ -145,7 +173,14 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
             a.buf.move_to(at, true)
         }
         .Text { text } => a.buf.insert(text)
-        .Key { key, mods } => a.key(key, mods)
+        .Key { key, mods } => {
+            let plain = !mods.shift && !mods.cmd && !mods.opt
+            if !a.suggest.is_empty() && plain && (key is .Tab || key is .Right) {
+                a.buf.insert(a.suggest.clone())
+            } else {
+                a.key(key, mods)
+            }
+        }
     }
     a.caret_on = true
     a.reveal_caret()
@@ -153,6 +188,18 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
         a.recalculate()
         cmds.after(std.time.millis(400), .Save)
     }
+    // Suggest only while typing: a click, arrow, Escape or accepted suggestion clears it.
+    a.suggest = if typing { a.suggestion() } else { "" }
+}
+
+/// A variable name to finish, when the caret ends its line (so the suggestion never covers
+/// text) and nothing is selected.
+priv fn App.suggestion(a: App) -> str {
+    let c = a.buf.caret
+    if a.buf.has_selection() || napkin.edit.line_end(a.buf.text, c) != c { return "" }
+    let start = napkin.edit.line_start(a.buf.text, c)
+    let before: str = a.buf.text[start..c]
+    napkin.calc.completion(a.results, napkin.edit.line_of(a.buf.text, c), before)
 }
 
 priv fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { Native } {

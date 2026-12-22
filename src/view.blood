@@ -14,7 +14,7 @@ priv fn rgb(hex: u32) -> ui.Color {
 
 priv fn kind_color(k: napkin.calc.Kind) -> ui.Color {
     match k {
-        .Number => rgb(0xF2F2F2)
+        .Number | .Clock => rgb(0xF2F2F2)
         .Unit | .Currency | .Percent => rgb(0x5FC8D8)
         .Op | .Keyword | .Assign => rgb(0xC792EA)
         .Function => rgb(0x82AAFF)
@@ -33,6 +33,7 @@ priv struct Styles {
     answer: ui.StyleId
     answer_quiet: ui.StyleId
     caret: ui.StyleId
+    ghost: ui.StyleId
     selection: ui.StyleId
     line: ui.StyleId
 }
@@ -47,6 +48,8 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         answer: v.style(ui.Style { font, color: .Some(rgb(0x7EE0A0)), fade_enter: true, fade_exit: true, animate: true })
         answer_quiet: v.style(ui.Style { font, color: .Some(rgb(0x6E7F76)), fade_enter: true, fade_exit: true, animate: true })
         caret: v.style(ui.Style { bg: .Some(rgb(0x7EE0A0)), radius: 1.0 })
+        // A suggested variable name fades in after the caret.
+        ghost: v.style(ui.Style { font, color: .Some(rgb(0x5C6370)), fade_enter: true, fade_exit: true })
         selection: v.style(ui.Style { bg: .Some(ui.Color.srgb(94u8, 129u8, 172u8, 0.45)), radius: 3.0 })
         line: v.style(ui.Style { clip_children: true })
     }
@@ -72,6 +75,7 @@ priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64, s
         v.stack("x", ui.Box { w: .Fill, h: .Fill, style: st.line }) { mut v =>
             draw_selection(a, mut v, st, cw, start, end)
             draw_tokens(a, mut v, st, cw, line, start, end)
+            draw_suggestion(a, mut v, st, cw, start, end)
             draw_caret(a, mut v, st, cw, start, end)
         }
         v.row("a", ui.Box { w: .Fixed { pt: ANSWER_W }, h: .Fill, align: .Center, justify: .End }) { mut v =>
@@ -138,6 +142,18 @@ priv fn draw_selection(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start: 
     v.row("s", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
         v.spacer("s0", .Fixed { pt: c0.to_f32() * cw }, .Fixed { pt: 1.0 })
         v.rect("s1", ui.Box { w: .Fixed { pt: w * cw }, h: .Fixed { pt: LINE_H - 4.0 }, style: st.selection })
+    }
+}
+
+/// The rest of the variable name being typed, dimmed after the caret, which always ends
+/// its line when there is a suggestion.
+priv fn draw_suggestion(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start: u64, end: u64) {
+    if a.suggest.is_empty() || !(a.snap is .Off) || a.buf.caret != end { return }
+    let col = napkin.edit.scalars(a.buf.text, start, end)
+    let width = napkin.edit.scalars(a.suggest, 0, a.suggest.len())
+    v.row("sg", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        if col > 0 { v.spacer("g", .Fixed { pt: col.to_f32() * cw }, .Fixed { pt: 1.0 }) }
+        v.text_box("t", a.suggest, .Fixed { pt: (width + 1).to_f32() * cw }, .Hug, st.ghost)
     }
 }
 

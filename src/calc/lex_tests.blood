@@ -7,7 +7,7 @@ priv fn kinds(line: str) -> str {
         s.push(match t.kind {
             .Number => "num", .Word => "word", .Op => "op", .LParen => "(", .RParen => ")",
             .Percent => "%", .Currency => "cur", .Assign => "=", .Comma => ",",
-            .Comment => "comment", .Heading => "heading", .Label => "label", _ => "other"
+            .Comment => "comment", .Heading => "heading", .Label => "label", .Clock => "clock", _ => "other"
         })
     }
     s
@@ -34,7 +34,7 @@ test "comments, headings and labels" {
     assert kinds("# Budget 2024") == "heading"
     assert kinds("rent: 1200 // monthly") == "label num comment"
     assert kinds("Boeing \"747\" is 386") == "word comment word num"
-    assert kinds("14:45") == "num other num"
+    assert kinds("14:45") == "clock"
 }
 
 test "currency symbols and unicode operators" {
