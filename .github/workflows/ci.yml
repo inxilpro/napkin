@@ -17,7 +17,7 @@ jobs:
     runs-on: macos-26
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Blood
         run: |
@@ -25,6 +25,10 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
           sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      # package.lock pins the Blood packages; a fresh checkout must download them first.
+      - name: Fetch Blood packages
+        run: blood pkg fetch
 
       - name: Type-check
         run: |
