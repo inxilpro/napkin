@@ -42,6 +42,36 @@ int32_t napkin_clipboard_write(const uint8_t *text, size_t len) {
     }
 }
 
+// The sheet as a card for sharing: rounded corners and a soft shadow on a transparent
+// margin. `scale` is pixels per point.
+static CGImageRef framed(CGImageRef img, CGFloat scale) {
+    const CGFloat radius = 12 * scale, blur = 28 * scale, drop = 10 * scale, margin = 40 * scale;
+    CGFloat w = CGImageGetWidth(img), h = CGImageGetHeight(img);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, (size_t)(w + 2 * margin), (size_t)(h + 2 * margin), 8, 0, space,
+                                             kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (ctx == NULL) return NULL;
+    // Core Graphics puts y up, so the shadow's negative offset falls below the card.
+    CGRect card = CGRectMake(margin, margin, w, h);
+    CGPathRef shape = CGPathCreateWithRoundedRect(card, radius, radius, NULL);
+    CGContextSaveGState(ctx);
+    CGColorRef shadow = CGColorCreateSRGB(0, 0, 0, 0.45);
+    CGContextSetShadowWithColor(ctx, CGSizeMake(0, -drop), blur, shadow);
+    CGColorRelease(shadow);
+    CGContextAddPath(ctx, shape);
+    CGContextSetRGBFillColor(ctx, 0, 0, 0, 1);
+    CGContextFillPath(ctx);
+    CGContextRestoreGState(ctx);
+    CGContextAddPath(ctx, shape);
+    CGContextClip(ctx);
+    CGContextDrawImage(ctx, card, img);
+    CGPathRelease(shape);
+    CGImageRef out = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return out;
+}
+
 // The PNG is the window's last frame at backing scale, so the crop scales points to pixels
 // by the image height over the window height.
 int32_t napkin_copy_snapshot(const uint8_t *path, size_t len, float y, float h, float win_h) {
@@ -58,10 +88,13 @@ int32_t napkin_copy_snapshot(const uint8_t *path, size_t len, float y, float h, 
         if (CGRectIsEmpty(rect)) return 0;
         CGImageRef cropped = CGImageCreateWithImageInRect(full.CGImage, rect);
         if (cropped == NULL) return 0;
-        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cropped];
+        CGImageRef card = framed(cropped, scale);
         CGImageRelease(cropped);
+        if (card == NULL) return 0;
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:card];
         // Points, so the picture pastes at the size it had on screen.
-        rep.size = NSMakeSize(rect.size.width / scale, rect.size.height / scale);
+        rep.size = NSMakeSize(CGImageGetWidth(card) / scale, CGImageGetHeight(card) / scale);
+        CGImageRelease(card);
         NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         if (png == nil) return 0;
         NSPasteboard *pb = NSPasteboard.generalPasteboard;

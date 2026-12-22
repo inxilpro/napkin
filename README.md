@@ -35,7 +35,8 @@ flights + hotel + food           $2,222.80
   `// comments`, `"quoted text"` and `# headings` are ignored.
 
 The sheet saves itself to `~/Library/Application Support/Napkin/Sheet.txt`. Press
-Cmd-Shift-C to copy a picture of the lines on screen, down to the last one with text.
+Cmd-Shift-C to copy a picture of the lines on screen, down to the last one with text, as a
+rounded card with a soft shadow, ready to paste into a chat or document.
 
 ## Build and run
 
