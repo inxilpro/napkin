@@ -1,0 +1,62 @@
+namespace napkin.calc
+
+/// One line of a sheet after evaluation: its tokens (with the kinds evaluation gave them,
+/// for coloring), its answer, and whether it defined a variable.
+pub struct LineResult {
+    pub kind: LineKind
+    pub tokens: Vec<Token>
+    pub value: Option<Value> = .None
+    /// The formatted answer, or empty when the line has none.
+    pub answer: str = ""
+    /// The line assigned a variable (`rent = $1,200`).
+    pub assigned: bool = false
+}
+
+/// Evaluates every line of `text` from the top, the way the answer column shows it.
+pub fn calculate(v: Vocab, text: str) -> Vec<LineResult> {
+    let out: Vec<LineResult> = []
+    let scope = Scope.new()
+    let lines = text.split("\n")
+    for line in lines {
+        out.push(calculate_line(v, mut scope, line))
+    }
+    out
+}
+
+/// Evaluates one line against `scope` and updates it: variables, `prev`, and the block of
+/// answers `sum` and `average` read.
+pub fn calculate_line(v: Vocab, mut scope: Scope, line: str) -> LineResult {
+    let kind = line_kind(line)
+    let toks = lex(line)
+    if !(kind is .Normal) {
+        scope.block.clear()
+        return LineResult { kind, tokens: toks }
+    }
+    let assign = assignment(toks)
+    let from = if assign > 0 { assign + 1 } else { 0 }
+    let terms = classify(v, scope, line, mut toks, from)
+    let value = evaluate(v, terms)
+    let r = LineResult { kind, tokens: toks, value }
+    let .Some(x) = value else { return r }
+    if assign > 0 {
+        for i in 0..assign { r.tokens[i].kind = .Variable }
+        let name: str = ""
+        name.push(line[r.tokens[0].start..r.tokens[assign - 1].end])
+        scope.vars.insert(ascii_lower(name), x)
+        r.assigned = true
+    }
+    scope.prev = .Some(x)
+    scope.block.push(x)
+    r.answer = v.format(x)
+    r
+}
+
+/// The index of `=` when the line starts with words and then `=` (`monthly rent = 1200`),
+/// or 0 when it is not an assignment.
+priv fn assignment(toks: Vec<Token>) -> u64 {
+    for i in 0..toks.len() {
+        if toks[i].kind is .Assign { return i }
+        if !(toks[i].kind is .Word) { return 0 }
+    }
+    0
+}

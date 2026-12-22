@@ -1,0 +1,80 @@
+namespace napkin.edit
+
+test "typing joins one undo step; undo and redo restore text and caret" {
+    let b = Buffer.new("")
+    b.insert("1")
+    b.insert("2")
+    b.insert(" ")
+    b.insert("+")
+    assert b.text == "12 +"
+    b.undo()
+    assert b.text == "12 "
+    b.undo()
+    assert b.text == "12"
+    b.undo()
+    assert b.text == ""
+    b.redo()
+    assert b.text == "12"
+    assert b.caret == 2
+}
+
+test "line ids survive edits above and new lines get fresh ids" {
+    let b = Buffer.new("a\nb\nc")
+    let ids = b.line_ids.clone()
+    assert ids.len() == 3
+    b.move_to(1, false)
+    b.insert("\nnew")
+    assert b.text == "a\nnew\nb\nc"
+    assert b.line_ids.len() == 4
+    assert b.line_ids[0] == ids[0]
+    assert b.line_ids[2] == ids[1]
+    assert b.line_ids[3] == ids[2]
+    assert b.line_ids[1] != ids[0] && b.line_ids[1] != ids[1] && b.line_ids[1] != ids[2]
+    // Joining two lines drops the second line's id, not the first's.
+    b.move_to(nth_line_start(b.text, 2), false)
+    b.backspace(.Char)
+    assert b.text == "a\nnewb\nc"
+    assert b.line_ids.len() == 3
+    assert b.line_ids[0] == ids[0] && b.line_ids[2] == ids[2]
+}
+
+test "caret steps over multi-byte scalars" {
+    let b = Buffer.new("5 €")
+    assert b.caret == 5
+    b.left(.Char, false)
+    assert b.caret == 2
+    b.backspace(.Char)
+    assert b.text == "5€"
+    assert b.col_of(b.text.len()) == 2
+}
+
+test "word and line movement" {
+    let b = Buffer.new("rent = 1,200.50 usd")
+    b.left(.Word, false)
+    assert b.caret == 16
+    b.left(.Word, false)
+    assert b.caret == 7
+    b.backspace(.Line)
+    assert b.text == "1,200.50 usd"
+    b.right(.Line, true)
+    assert b.selected() == "1,200.50 usd"
+}
+
+test "up and down keep the goal column across a short line" {
+    let b = Buffer.new("123456\n12\n123456")
+    b.move_to(5, false)
+    b.vertical(1, false)
+    assert b.caret == 9
+    b.vertical(1, false)
+    assert b.caret == 15
+    b.vertical(-1, true)
+    assert b.selected() == "\n12345"
+}
+
+test "double and triple click selections" {
+    let b = Buffer.new("tax = 8.25%\nnext")
+    b.select_around(7, .Word)
+    assert b.selected() == "8.25"
+    b.select_around(2, .Line)
+    assert b.selected() == "tax = 8.25%\n"
+}

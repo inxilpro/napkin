@@ -1,0 +1,262 @@
+namespace napkin.calc
+
+/// What a unit measures. Units convert only within one dimension.
+@derive(Copy, Eq)
+pub enum Dim { None, Length, Mass, Time, Data, Temperature, Volume, Area, Angle, Currency }
+
+/// One unit. `factor` and `offset` take a value to the dimension's base unit:
+/// `base = value * factor + offset` (only temperatures need an offset).
+pub struct UnitDef {
+    pub symbol: str
+    pub dim: Dim
+    pub factor: f64
+    pub offset: f64 = 0.0
+    /// Currency symbols print before the number (`$5`), everything else after (`5 km`).
+    pub prefix: bool = false
+}
+
+/// The math functions a line can call by name (`sqrt 16`, `round(2.5)`).
+@derive(Copy, Eq)
+pub enum Func { Sqrt, Cbrt, Abs, Round, Floor, Ceil, Ln, Log, Sin, Cos, Tan, Asin, Acos, Atan }
+
+/// What a word or phrase means. `classify` turns matched words into these.
+@derive(Copy, Eq)
+pub enum Meaning {
+    /// A binary operator by its ASCII stand-in: `+ - * / ^`, and `%` for mod.
+    Op(u8)
+    Unit(u32)
+    /// A multiplier word after a number (`3k`, `2 million`).
+    Scale(f64)
+    Func(Func)
+    Constant(f64)
+    /// `X% of Y`
+    Of
+    /// `X% off Y`
+    Off
+    /// `X% on Y`
+    On
+    /// `... in km`, `... to °F`, `... as %`
+    Convert
+    /// `percent` written out
+    Percent
+    /// The previous answer.
+    Prev
+    /// Totals of the answers above, back to the last blank line, heading or divider.
+    Sum
+    Average
+}
+
+/// Every unit and phrase the calculator knows. Built once at launch; adding a unit,
+/// an operator word or a function means adding a row here (and, for a function, one
+/// `match` arm in `apply_func`).
+pub struct Vocab {
+    pub units: Vec<UnitDef>
+    /// Lowercased, single-spaced phrases. Case-sensitive phrases are stored with a leading
+    /// `=` and their exact spelling (`=K` for kelvin, `=M` for million).
+    pub phrases: Map<str, Meaning>
+    /// The longest phrase, in words.
+    pub max_words: u64
+    /// Decimal places answers show (numbers below 1 keep two significant digits).
+    pub decimals: u8 = 2
+}
+
+/// Index of the "no unit" entry in `Vocab.units`.
+pub const NO_UNIT: u32 = 0
+
+pub fn Vocab.standard() -> Vocab {
+    let v = Vocab { units: [], phrases: Map.new(), max_words: 1 }
+    v.units.push(UnitDef { symbol: "", dim: .None, factor: 1.0 })
+
+    // Operators and connecting words.
+    v.words("plus, and, with, add", .Op('+'))
+    v.words("minus, less, subtract, without", .Op('-'))
+    v.words("times, multiplied by, x, mul", .Op('*'))
+    v.words("divided by, over, divide by, per", .Op('/'))
+    v.words("to the power of, power, pow", .Op('^'))
+    v.words("mod, modulo, remainder of", .Op('%'))
+    v.words("of", .Of)
+    v.words("off", .Off)
+    v.words("on", .On)
+    v.words("in, to, as, into", .Convert)
+    v.words("percent, pct", .Percent)
+    v.words("prev, previous, ans, answer", .Prev)
+    v.words("sum, total", .Sum)
+    v.words("average, avg, mean", .Average)
+    v.words("pi", .Constant(std.f64.PI))
+    v.words("e", .Constant(std.f64.E))
+
+    // Multipliers.
+    v.words("=k, thousand, thousands", .Scale(1000.0))
+    v.words("=M, million, millions, mil", .Scale(1000000.0))
+    v.words("billion, billions, bn", .Scale(1000000000.0))
+    v.words("trillion, trillions", .Scale(1000000000000.0))
+    v.words("dozen", .Scale(12.0))
+
+    // Functions.
+    v.words("sqrt, square root of, square root", .Func(.Sqrt))
+    v.words("cbrt, cube root of, cube root", .Func(.Cbrt))
+    v.words("abs", .Func(.Abs))
+    v.words("round", .Func(.Round))
+    v.words("floor", .Func(.Floor))
+    v.words("ceil", .Func(.Ceil))
+    v.words("ln", .Func(.Ln))
+    v.words("log", .Func(.Log))
+    v.words("sin", .Func(.Sin))
+    v.words("cos", .Func(.Cos))
+    v.words("tan", .Func(.Tan))
+    v.words("asin, arcsin", .Func(.Asin))
+    v.words("acos, arccos", .Func(.Acos))
+    v.words("atan, arctan", .Func(.Atan))
+
+    // Length (base: metre).
+    v.unit("mm", "mm, millimeter, millimeters, millimetre, millimetres", .Length, 0.001)
+    v.unit("cm", "cm, centimeter, centimeters, centimetre, centimetres", .Length, 0.01)
+    v.unit("m", "=m, meter, meters, metre, metres", .Length, 1.0)
+    v.unit("km", "km, kilometer, kilometers, kilometre, kilometres", .Length, 1000.0)
+    v.unit("in", "inch, inches", .Length, 0.0254)
+    v.unit("ft", "ft, foot, feet", .Length, 0.3048)
+    v.unit("yd", "yd, yard, yards", .Length, 0.9144)
+    v.unit("mi", "mi, mile, miles", .Length, 1609.344)
+    v.unit("nmi", "nmi, nautical mile, nautical miles", .Length, 1852.0)
+
+    // Mass (base: kilogram).
+    v.unit("mg", "mg, milligram, milligrams", .Mass, 0.000001)
+    v.unit("g", "g, gram, grams", .Mass, 0.001)
+    v.unit("kg", "kg, kilogram, kilograms, kilo, kilos", .Mass, 1.0)
+    v.unit("t", "tonne, tonnes, metric ton, metric tons", .Mass, 1000.0)
+    v.unit("oz", "oz, ounce, ounces", .Mass, 0.028349523125)
+    v.unit("lb", "lb, lbs, pound, pounds", .Mass, 0.45359237)
+    v.unit("st", "stone, stones", .Mass, 6.35029318)
+
+    // Time (base: second).
+    v.unit("ms", "ms, millisecond, milliseconds", .Time, 0.001)
+    v.unit("s", "s, sec, secs, second, seconds", .Time, 1.0)
+    v.unit("min", "min, mins, minute, minutes", .Time, 60.0)
+    v.unit("h", "h, hr, hrs, hour, hours", .Time, 3600.0)
+    v.unit("days", "day, days", .Time, 86400.0)
+    v.unit("weeks", "wk, week, weeks", .Time, 604800.0)
+    v.unit("months", "month, months", .Time, 2629746.0)
+    v.unit("years", "yr, yrs, year, years", .Time, 31556952.0)
+
+    // Data (base: byte). kB, MB and GB are decimal; KiB, MiB and GiB are binary.
+    v.unit("bits", "bit, bits", .Data, 0.125)
+    v.unit("B", "=B, byte, bytes", .Data, 1.0)
+    v.unit("kB", "kb, kilobyte, kilobytes", .Data, 1000.0)
+    v.unit("MB", "mb, megabyte, megabytes", .Data, 1000000.0)
+    v.unit("GB", "gb, gigabyte, gigabytes", .Data, 1000000000.0)
+    v.unit("TB", "tb, terabyte, terabytes", .Data, 1000000000000.0)
+    v.unit("KiB", "kib, kibibyte, kibibytes", .Data, 1024.0)
+    v.unit("MiB", "mib, mebibyte, mebibytes", .Data, 1048576.0)
+    v.unit("GiB", "gib, gibibyte, gibibytes", .Data, 1073741824.0)
+    v.unit("TiB", "tib, tebibyte, tebibytes", .Data, 1099511627776.0)
+
+    // Temperature (base: kelvin).
+    v.unit_offset("K", "=K, kelvin", .Temperature, 1.0, 0.0)
+    v.unit_offset("°C", "°c, celsius, centigrade, degc", .Temperature, 1.0, 273.15)
+    v.unit_offset("°F", "°f, fahrenheit, degf", .Temperature, 5.0 / 9.0, 459.67 * 5.0 / 9.0)
+
+    // Volume (base: litre).
+    v.unit("ml", "ml, milliliter, milliliters, millilitre, millilitres", .Volume, 0.001)
+    v.unit("l", "l, liter, liters, litre, litres", .Volume, 1.0)
+    v.unit("tsp", "tsp, teaspoon, teaspoons", .Volume, 0.00492892159375)
+    v.unit("tbsp", "tbsp, tablespoon, tablespoons", .Volume, 0.01478676478125)
+    v.unit("fl oz", "fl oz, floz, fluid ounce, fluid ounces", .Volume, 0.0295735295625)
+    v.unit("cups", "cup, cups", .Volume, 0.2365882365)
+    v.unit("pt", "pint, pints", .Volume, 0.473176473)
+    v.unit("qt", "qt, quart, quarts", .Volume, 0.946352946)
+    v.unit("gal", "gal, gallon, gallons", .Volume, 3.785411784)
+
+    // Area (base: square metre).
+    v.unit("m²", "m2, m², sq m, square meter, square meters, square metre, square metres", .Area, 1.0)
+    v.unit("km²", "km2, km², sq km, square kilometer, square kilometers", .Area, 1000000.0)
+    v.unit("ft²", "ft2, ft², sq ft, square foot, square feet", .Area, 0.09290304)
+    v.unit("acres", "acre, acres", .Area, 4046.8564224)
+    v.unit("ha", "ha, hectare, hectares", .Area, 10000.0)
+
+    // Angles (base: radian).
+    v.unit("rad", "rad, radian, radians", .Angle, 1.0)
+    v.unit("°", "°, deg, degree, degrees", .Angle, std.f64.PI / 180.0)
+
+    // Currencies. Without exchange rates, each converts only to itself.
+    v.currency("$", "usd, dollar, dollars")
+    v.currency("€", "eur, euro, euros")
+    v.currency("£", "gbp, pound sterling")
+    v.currency("¥", "jpy, yen")
+    v.currency("₹", "inr, rupee, rupees")
+    v
+}
+
+/// Registers comma-separated phrases. A leading `=` makes a phrase case-sensitive.
+pub fn Vocab.words(mut v: Vocab, list: str, meaning: Meaning) {
+    let parts = list.split(",")
+    for raw in parts {
+        let phrase = raw.trim()
+        if phrase.is_empty() { continue }
+        let words = phrase.split(" ").len()
+        if words > v.max_words { v.max_words = words }
+        if phrase.byte(0) == '=' {
+            v.phrases.insert(phrase, meaning)
+        } else {
+            v.phrases.insert(ascii_lower(phrase), meaning)
+        }
+    }
+}
+
+pub fn Vocab.unit(mut v: Vocab, symbol: str, names: str, dim: Dim, factor: f64) {
+    v.unit_offset(symbol, names, dim, factor, 0.0)
+}
+
+pub fn Vocab.unit_offset(mut v: Vocab, symbol: str, names: str, dim: Dim, factor: f64, offset: f64) {
+    let id = v.units.len().to_u32()
+    v.units.push(UnitDef { symbol: symbol.clone(), dim, factor, offset })
+    v.words(names, .Unit(id))
+}
+
+pub fn Vocab.currency(mut v: Vocab, symbol: str, names: str) {
+    let id = v.units.len().to_u32()
+    v.units.push(UnitDef { symbol: symbol.clone(), dim: .Currency, factor: 1.0, prefix: true })
+    v.words(names, .Unit(id))
+    let s: str = "="
+    s.push(symbol)
+    v.phrases.insert(s, .Unit(id))
+}
+
+/// The meaning of `phrase` (words joined by single spaces), checking the exact spelling
+/// first so `K` (kelvin) and `k` (thousand) stay apart.
+pub fn Vocab.lookup(v: Vocab, phrase: str) -> Option<Meaning> {
+    let exact: str = "="
+    exact.push(phrase)
+    if v.phrases.lookup(exact) is .Some(m) { return .Some(m) }
+    v.phrases.lookup(ascii_lower(phrase))
+}
+
+/// The unit a currency symbol (`$`, `€`) names.
+pub fn Vocab.currency_unit(v: Vocab, symbol: str) -> u32 {
+    let key: str = "="
+    key.push(symbol)
+    if v.phrases.lookup(key) is .Some(.Unit(id)) { id } else { NO_UNIT }
+}
+
+pub fn ascii_lower(s: str) -> str { std.text.ascii_lower_str(s) }
+
+pub fn apply_func(f: Func, x: f64) -> f64 {
+    match f {
+        .Sqrt => x.sqrt()
+        .Cbrt => std.f64.cbrt(x)
+        .Abs => x.abs()
+        .Round => std.f64.round(x)
+        .Floor => std.f64.floor(x)
+        .Ceil => std.f64.ceil(x)
+        .Ln => std.f64.ln(x)
+        .Log => std.f64.log10(x)
+        .Sin => std.f64.sin(x)
+        .Cos => std.f64.cos(x)
+        .Tan => std.f64.sin(x) / std.f64.cos(x)
+        .Asin => std.f64.asin(x)
+        .Acos => std.f64.acos(x)
+        .Atan => std.f64.atan(x)
+    }
+}
+
+/// Trig functions read an angle unit on their argument (`sin 30°`).
+pub fn func_takes_angle(f: Func) -> bool { f is .Sin | .Cos | .Tan }

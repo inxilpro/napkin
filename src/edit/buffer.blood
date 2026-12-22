@@ -1,0 +1,307 @@
+namespace napkin.edit
+
+/// The text being edited, its selection, and its undo history. Offsets are UTF-8 byte
+/// offsets that always sit on scalar boundaries. Columns count scalars, which is what a
+/// monospaced font lays out.
+pub struct Buffer {
+    pub text: str
+    /// Where the selection started; equal to `caret` when nothing is selected.
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    /// The column Up and Down aim for, so moving through a short line keeps the column.
+    pub goal_col: u64 = NO_GOAL
+    /// A stable identity per line that survives edits above it. The view keys each line
+    /// with it, so animations follow a line when lines are inserted or removed.
+    pub line_ids: Vec<u64> = []
+    pub next_id: u64 = 1
+    /// Bumped on every change to `text`, so callers recalculate only when it changes.
+    pub rev: u64 = 0
+    priv undo: Vec<Snapshot> = []
+    priv redo: Vec<Snapshot> = []
+    /// The last edit was typing at the caret, so the next keystroke joins its undo step.
+    priv typing: bool = false
+}
+
+pub const NO_GOAL: u64 = 0xFFFF_FFFF_FFFF_FFFF
+priv const UNDO_LIMIT: u64 = 500
+
+priv struct Snapshot {
+    text: str
+    anchor: u64
+    caret: u64
+    line_ids: Vec<u64>
+}
+
+pub fn Buffer.new(move text: str) -> Buffer {
+    let b = Buffer { text }
+    let lines = b.line_count()
+    for _ in 0..lines { b.line_ids.push(b.fresh_id()) }
+    b.caret = b.text.len()
+    b.anchor = b.caret
+    b
+}
+
+priv fn Buffer.fresh_id(mut b: Buffer) -> u64 {
+    let id = b.next_id
+    b.next_id += 1
+    id
+}
+
+pub fn Buffer.line_count(b: Buffer) -> u64 { std.bytes.count_byte(b.text, '\n') + 1 }
+
+pub fn Buffer.has_selection(b: Buffer) -> bool { b.anchor != b.caret }
+
+pub fn Buffer.sel_start(b: Buffer) -> u64 { std.num.min(b.anchor, b.caret) }
+
+pub fn Buffer.sel_end(b: Buffer) -> u64 { std.num.max(b.anchor, b.caret) }
+
+pub fn Buffer.selected(b: Buffer) -> str {
+    let s: str = ""
+    s.push(b.text[b.sel_start()..b.sel_end()])
+    s
+}
+
+// ---- Editing ----------------------------------------------------------------------------
+
+/// Replaces the selection with `s` (typing, pasting, deleting).
+pub fn Buffer.insert(mut b: Buffer, s: str) {
+    let typed = !b.has_selection() && s.len() > 0 && !s.contains("\n") && s != " "
+    b.replace(b.sel_start(), b.sel_end(), s, typed)
+}
+
+pub fn Buffer.backspace(mut b: Buffer, by: Step) {
+    if b.has_selection() { b.replace(b.sel_start(), b.sel_end(), "", false); return }
+    let from = b.step_back(b.caret, by)
+    if from < b.caret { b.replace(from, b.caret, "", false) }
+}
+
+pub fn Buffer.delete_forward(mut b: Buffer, by: Step) {
+    if b.has_selection() { b.replace(b.sel_start(), b.sel_end(), "", false); return }
+    let to = b.step_forward(b.caret, by)
+    if to > b.caret { b.replace(b.caret, to, "", false) }
+}
+
+/// Replaces bytes `a..z` with `s`, records undo, and keeps `line_ids` aligned: lines
+/// after the edit keep their ids, and new lines get fresh ones.
+priv fn Buffer.replace(mut b: Buffer, a: u64, z: u64, s: str, typed: bool) {
+    if !(typed && b.typing) { b.push_undo() }
+    b.redo.clear()
+    b.typing = typed
+    let line = line_of(b.text, a)
+    let removed = std.bytes.count_byte(b.text[a..z], '\n')
+    let added = std.bytes.count_byte(s, '\n')
+    let next: str = ""
+    next.push(b.text[0..a])
+    next.push(s)
+    next.push(b.text[z..])
+    b.text = next
+    for _ in 0..removed { let _ = try b.line_ids.remove(line + 1) }
+    for k in 0..added {
+        let id = b.fresh_id()
+        let _ = try b.line_ids.insert(line + 1 + k, id)
+    }
+    b.caret = a + s.len()
+    b.anchor = b.caret
+    b.goal_col = NO_GOAL
+    b.rev += 1
+}
+
+priv fn Buffer.push_undo(mut b: Buffer) {
+    if b.undo.len() >= UNDO_LIMIT { let _ = try b.undo.remove(0) }
+    b.undo.push(b.snapshot())
+}
+
+priv fn Buffer.snapshot(b: Buffer) -> Snapshot {
+    Snapshot { text: b.text.clone(), anchor: b.anchor, caret: b.caret, line_ids: b.line_ids.clone() }
+}
+
+priv fn Buffer.restore(mut b: Buffer, move s: Snapshot) {
+    b.text = s.text
+    b.anchor = s.anchor
+    b.caret = s.caret
+    b.line_ids = s.line_ids
+    b.goal_col = NO_GOAL
+    b.typing = false
+    b.rev += 1
+}
+
+pub fn Buffer.undo(mut b: Buffer) {
+    let .Ok(s) = try b.undo.pop() else { return }
+    b.redo.push(b.snapshot())
+    b.restore(s)
+}
+
+pub fn Buffer.redo(mut b: Buffer) {
+    let .Ok(s) = try b.redo.pop() else { return }
+    b.undo.push(b.snapshot())
+    b.restore(s)
+}
+
+// ---- Moving the caret -------------------------------------------------------------------
+
+/// How far a caret movement or deletion goes.
+@derive(Copy, Eq)
+pub enum Step { Char, Word, Line }
+
+/// Moves the caret to `to`; `extend` keeps the anchor (Shift).
+pub fn Buffer.move_to(mut b: Buffer, to: u64, extend: bool) {
+    b.caret = to
+    if !extend { b.anchor = to }
+    b.typing = false
+}
+
+pub fn Buffer.left(mut b: Buffer, by: Step, extend: bool) {
+    let to = if b.has_selection() && !extend && by is .Char { b.sel_start() } else { b.step_back(b.caret, by) }
+    b.move_to(to, extend)
+    b.goal_col = NO_GOAL
+}
+
+pub fn Buffer.right(mut b: Buffer, by: Step, extend: bool) {
+    let to = if b.has_selection() && !extend && by is .Char { b.sel_end() } else { b.step_forward(b.caret, by) }
+    b.move_to(to, extend)
+    b.goal_col = NO_GOAL
+}
+
+/// Moves up (`-1`) or down (`1`) a line, aiming for the goal column.
+pub fn Buffer.vertical(mut b: Buffer, dir: i64, extend: bool) {
+    let line = line_of(b.text, b.caret)
+    let col = if b.goal_col == NO_GOAL { b.col_of(b.caret) } else { b.goal_col }
+    let to = if dir < 0 {
+        if line == 0 { 0 } else { b.offset_at(line - 1, col) }
+    } else {
+        if line + 1 >= b.line_count() { b.text.len() } else { b.offset_at(line + 1, col) }
+    }
+    b.move_to(to, extend)
+    b.goal_col = col
+}
+
+pub fn Buffer.select_all(mut b: Buffer) {
+    b.anchor = 0
+    b.caret = b.text.len()
+}
+
+/// Double click selects the word under `at`; triple click selects its line.
+pub fn Buffer.select_around(mut b: Buffer, at: u64, by: Step) {
+    let n = b.text.len()
+    let start = at
+    let end = at
+    if by is .Line {
+        start = line_start(b.text, at)
+        end = line_end(b.text, at)
+        if end < n { end += 1 }
+    } else {
+        while start > 0 && is_word_byte(b.text.byte(start - 1)) { start -= 1 }
+        while end < n && is_word_byte(b.text.byte(end)) { end += 1 }
+    }
+    b.anchor = start
+    b.caret = end
+    b.goal_col = NO_GOAL
+    b.typing = false
+}
+
+priv fn Buffer.step_back(b: Buffer, from: u64, by: Step) -> u64 {
+    if from == 0 { return 0 }
+    match by {
+        .Char => prev_boundary(b.text, from)
+        .Line => {
+            let s = line_start(b.text, from)
+            if s == from { from - 1 } else { s }
+        }
+        .Word => {
+            let i = from
+            while i > 0 && !is_word_byte(b.text.byte(i - 1)) && b.text.byte(i - 1) != '\n' { i -= 1 }
+            while i > 0 && is_word_byte(b.text.byte(i - 1)) { i -= 1 }
+            if i == from { prev_boundary(b.text, from) } else { i }
+        }
+    }
+}
+
+priv fn Buffer.step_forward(b: Buffer, from: u64, by: Step) -> u64 {
+    let n = b.text.len()
+    if from >= n { return n }
+    match by {
+        .Char => next_boundary(b.text, from)
+        .Line => {
+            let e = line_end(b.text, from)
+            if e == from { from + 1 } else { e }
+        }
+        .Word => {
+            let i = from
+            while i < n && !is_word_byte(b.text.byte(i)) && b.text.byte(i) != '\n' { i += 1 }
+            while i < n && is_word_byte(b.text.byte(i)) { i += 1 }
+            if i == from { next_boundary(b.text, from) } else { i }
+        }
+    }
+}
+
+// ---- Lines and columns ------------------------------------------------------------------
+
+/// The column (in scalars) of byte offset `at` within its line.
+pub fn Buffer.col_of(b: Buffer, at: u64) -> u64 {
+    let s = line_start(b.text, at)
+    scalars(b.text, s, at)
+}
+
+/// The byte offset of column `col` on line `line`, clamped to the line's end.
+pub fn Buffer.offset_at(b: Buffer, line: u64, col: u64) -> u64 {
+    let s = nth_line_start(b.text, line)
+    let e = line_end(b.text, s)
+    let i = s
+    let c: u64 = 0
+    while i < e && c < col {
+        i = next_boundary(b.text, i)
+        c += 1
+    }
+    i
+}
+
+pub fn line_of(text: str, at: u64) -> u64 { std.bytes.count_byte(text[0..at], '\n') }
+
+pub fn line_start(text: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && text.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+pub fn line_end(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() && text.byte(i) != '\n' { i += 1 }
+    i
+}
+
+pub fn nth_line_start(text: str, line: u64) -> u64 {
+    if line == 0 { return 0 }
+    let seen: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            seen += 1
+            if seen == line { return i + 1 }
+        }
+    }
+    text.len()
+}
+
+/// Scalars in `text[a..z]`.
+pub fn scalars(text: str, a: u64, z: u64) -> u64 {
+    let n: u64 = 0
+    for i in a..z { if !is_continuation(text.byte(i)) { n += 1 } }
+    n
+}
+
+priv fn is_continuation(c: u8) -> bool { c >= 0x80 && c < 0xC0 }
+
+priv fn prev_boundary(text: str, from: u64) -> u64 {
+    let i = from - 1
+    while i > 0 && is_continuation(text.byte(i)) { i -= 1 }
+    i
+}
+
+priv fn next_boundary(text: str, from: u64) -> u64 {
+    let i = from + 1
+    while i < text.len() && is_continuation(text.byte(i)) { i += 1 }
+    i
+}
+
+priv fn is_word_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ',' || c >= 0x80
+}

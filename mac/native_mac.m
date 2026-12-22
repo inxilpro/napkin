@@ -1,4 +1,4 @@
-// Starts Sparkle's standard updater and adds "Check for Updates…" to the app menu.
+// macOS services Blood's pkg/ui does not offer a custom editor: the pasteboard, and Sparkle.
 //
 // Sparkle is loaded at runtime from Contents/Frameworks/Sparkle.framework instead of being
 // linked, so a bare `blood build` binary (no bundle, no framework) still runs; it just has no
@@ -8,6 +8,41 @@
 #import <AppKit/AppKit.h>
 #import <objc/message.h>
 #include <stdint.h>
+#include <string.h>
+
+// ---- Pasteboard ---------------------------------------------------------------------------
+
+static NSData *pasteboard_utf8(void) {
+    NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+    return s ? [s dataUsingEncoding:NSUTF8StringEncoding] : nil;
+}
+
+/// Bytes of UTF-8 text on the pasteboard (0 when it holds no text).
+uint64_t napkin_clipboard_len(void) {
+    @autoreleasepool { return pasteboard_utf8().length; }
+}
+
+/// Copies up to `len` bytes of the pasteboard's text into `out`; returns how many it copied.
+uint64_t napkin_clipboard_read(uint8_t *out, size_t len) {
+    @autoreleasepool {
+        NSData *d = pasteboard_utf8();
+        size_t n = d.length < len ? d.length : len;
+        if (n > 0) memcpy(out, d.bytes, n);
+        return n;
+    }
+}
+
+int32_t napkin_clipboard_write(const uint8_t *text, size_t len) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
+        if (s == nil) return 0;
+        NSPasteboard *pb = NSPasteboard.generalPasteboard;
+        [pb clearContents];
+        return [pb setString:s forType:NSPasteboardTypeString] ? 1 : 0;
+    }
+}
+
+// ---- Sparkle ------------------------------------------------------------------------------
 
 static id g_updater_controller = nil;
 
@@ -31,6 +66,7 @@ static void add_check_for_updates_item(int attempts_left) {
     [app_menu insertItem:[NSMenuItem separatorItem] atIndex:1];
 }
 
+/// Starts Sparkle. Returns 1 when the updater runs and 0 outside a bundle that embeds it.
 int32_t napkin_updater_start(void) {
     NSBundle *main = NSBundle.mainBundle;
     if ([main objectForInfoDictionaryKey:@"SUFeedURL"] == nil) return 0;

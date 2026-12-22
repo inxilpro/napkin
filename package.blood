@@ -1,8 +1,8 @@
 /// Napkin: a native macOS app (`napkin.main`) drawn by `pkg/ui` in one window. Updates come from
-/// Sparkle, which `mac/updater_mac.m` loads from the app bundle when it is there.
+/// Sparkle, which `mac/native_mac.m` loads from the app bundle when it is there.
 Package {
     name: "napkin"
-    version: "0.1.0"
+    version: "0.2.0"
     toolchain: "0.0.19"
     src: "src"
     entry: "napkin.main"
@@ -11,9 +11,9 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["napkin_updater_*"]
+        symbols: ["napkin_*"]
         macos: Link {
-            c_sources: ["mac/updater_mac.m"]
+            c_sources: ["mac/native_mac.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit", "Foundation"]
         }

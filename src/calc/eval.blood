@@ -1,0 +1,313 @@
+namespace napkin.calc
+
+/// What the parser reads: tokens after `classify` has decided what each word means.
+@derive(Copy)
+pub enum Term {
+    Val(Value)
+    Unit(u32)
+    /// A currency symbol, which applies to the amount after it (`$20`).
+    Currency(u32)
+    Scale(f64)
+    Op(u8)
+    Func(Func)
+    Of
+    Off
+    On
+    Convert
+    Percent
+    LParen
+    RParen
+}
+
+/// Everything a line can refer to: variables, the previous answer, and the answers in the
+/// current block (back to the last blank line, heading or divider) for `sum` and `average`.
+pub struct Scope {
+    pub vars: Map<str, Value>
+    pub prev: Option<Value> = .None
+    pub block: Vec<Value> = []
+}
+
+pub fn Scope.new() -> Scope { Scope { vars: Map.new() } }
+
+/// Turns tokens into terms, and records on each `Word` token what it turned out to be, so
+/// the editor colors a word the way it was read. Unknown words are dropped: they are
+/// commentary (`3 apples + 4 apples`).
+pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u64) -> Vec<Term> {
+    let terms: Vec<Term> = []
+    let i = from
+    while i < toks.len() {
+        let t = toks[i]
+        match t.kind {
+            .Number => terms.push(.Val(Value.num(t.num)))
+            .Op => terms.push(.Op(t.num.to_u8()))
+            .LParen => terms.push(.LParen)
+            .RParen => terms.push(.RParen)
+            .Percent => terms.push(.Percent)
+            .Currency => {
+                let sym: view str = line[t.start..t.end]
+                terms.push(.Currency(v.currency_unit(sym)))
+            }
+            .Word => {
+                let (k, term) = match_words(v, scope, line, toks, i)
+                if k == 0 {
+                    toks[i].kind = .Text
+                    i += 1
+                    continue
+                }
+                let kind = term_kind(term)
+                for j in i..i + k { toks[j].kind = kind }
+                if term is .Some(tm) { terms.push(tm) }
+                i += k
+                continue
+            }
+            _ => {}
+        }
+        i += 1
+    }
+    read_in_as_inches(v, mut terms)
+    terms
+}
+
+/// The kind a matched phrase colors as. `.None` means a known word with no term (unused).
+priv fn term_kind(term: Option<Term>) -> Kind {
+    match term {
+        .Some(.Val(_)) => .Variable
+        .Some(.Unit(_)) => .Unit
+        .Some(.Scale(_)) => .Unit
+        .Some(.Func(_)) => .Function
+        .Some(.Op(_)) => .Keyword
+        _ => .Keyword
+    }
+}
+
+/// Matches the longest run of words starting at `toks[at]`: variables first (so a variable
+/// can shadow a built-in word), then the vocabulary. Returns how many tokens it used.
+priv fn match_words(v: Vocab, scope: Scope, line: str, toks: Vec<Token>, at: u64) -> (u64, Option<Term>) {
+    let run = 1
+    while at + run < toks.len() && run < std.num.max(v.max_words, 4) && toks[at + run].kind is .Word
+        && only_spaces(line, toks[at + run - 1].end, toks[at + run].start) {
+        run += 1
+    }
+    let k = run
+    while k > 0 {
+        let phrase: str = join_words(line, toks, at, k).to_owned()
+        if scope.vars.lookup(ascii_lower(phrase)) is .Some(x) { return (k, .Some(.Val(x))) }
+        if v.lookup(phrase) is .Some(m) { return (k, meaning_term(v, scope, m)) }
+        k -= 1
+    }
+    (0, .None)
+}
+
+priv fn meaning_term(v: Vocab, scope: Scope, m: Meaning) -> Option<Term> {
+    match m {
+        .Op(c) => .Some(.Op(c))
+        .Unit(u) => .Some(.Unit(u))
+        .Scale(s) => .Some(.Scale(s))
+        .Func(f) => .Some(.Func(f))
+        .Constant(c) => .Some(.Val(Value.num(c)))
+        .Of => .Some(.Of)
+        .Off => .Some(.Off)
+        .On => .Some(.On)
+        .Convert => .Some(.Convert)
+        .Percent => .Some(.Percent)
+        .Prev => if scope.prev is .Some(x) { .Some(.Val(x)) } else { .None }
+        .Sum => .Some(.Val(total(v, scope.block, false)))
+        .Average => .Some(.Val(total(v, scope.block, true)))
+    }
+}
+
+/// Sums the block's answers the way `+` would: plain numbers take the unit of the others
+/// (`3.49`, `$12` gives $15.49) and units convert. Answers that do not add, and percentages
+/// in a block of amounts, are skipped.
+priv fn total(v: Vocab, block: Vec<Value>, average: bool) -> Value {
+    if block.is_empty() { return Value.num(0.0) }
+    let pct = block[0].pct
+    let sum = Value { n: 0.0, pct }
+    let count: f64 = 0.0
+    for x in block {
+        if x.pct != pct { continue }
+        if v.add(sum, x, 1.0) is .Some(s) {
+            sum = s
+            count += 1.0
+        }
+    }
+    if average && count > 0.0 { sum.with_n(sum.n / count) } else { sum }
+}
+
+priv fn only_spaces(line: str, a: u64, b: u64) -> bool {
+    for i in a..b { if line.byte(i) != ' ' { return false } }
+    b - a == 1
+}
+
+priv fn join_words(line: str, toks: Vec<Token>, at: u64, k: u64) -> view str from { line } {
+    line[toks[at].start..toks[at + k - 1].end]
+}
+
+/// `in` is both "convert to" and inches. After a number, with no unit or `%` after it
+/// (`5 in`, `6 in + 2 in`), it means inches.
+priv fn read_in_as_inches(v: Vocab, mut terms: Vec<Term>) {
+    let inch = if v.lookup("inch") is .Some(.Unit(u)) { u } else { return }
+    for i in 1..terms.len() {
+        if !(terms[i] is .Convert) || !(terms[i - 1] is .Val(_)) { continue }
+        let next_is_target = i + 1 < terms.len() && (terms[i + 1] is .Unit(_) | .Percent)
+        if !next_is_target { terms[i] = .Unit(inch) }
+    }
+}
+
+// ---- Parsing and evaluation -------------------------------------------------------------
+
+/// A Pratt parser that evaluates as it parses. Each line holds one or more expressions;
+/// the answer is the last one that evaluates, so words and numbers can be mixed freely.
+pub struct Parser {
+    pub terms: Vec<Term>
+    pub pos: u64 = 0
+}
+
+pub fn evaluate(v: Vocab, move terms: Vec<Term>) -> Option<Value> {
+    let p = Parser { terms }
+    let last: Option<Value> = .None
+    while p.pos < p.terms.len() {
+        let start = p.pos
+        if parse_expr(v, mut p, 0) is .Some(x) { last = .Some(x) }
+        if p.pos == start { p.pos += 1 }
+    }
+    last
+}
+
+priv fn peek(p: Parser) -> Option<Term> { p.terms.get_cloned(p.pos) }
+
+priv fn parse_expr(v: Vocab, mut p: Parser, min_bp: u8) -> Option<Value> {
+    let lhs = parse_prefix(v, mut p)?
+    loop (x: Value = lhs) {
+        let .Some(t) = peek(p) else { break .Some(x) }
+        let (lbp, rbp) = binding(t)
+        if lbp == 0 || lbp < min_bp { break .Some(x) }
+        p.pos += 1
+        // A trailing operator (`12 +` while typing) keeps the answer so far.
+        if p.pos >= p.terms.len() { break .Some(x) }
+        let next = match t {
+            .Op(c) => {
+                let rhs = parse_expr(v, mut p, rbp)?
+                binary(v, c, x, rhs)?
+            }
+            .Of => {
+                let rhs = parse_expr(v, mut p, rbp)?
+                if x.pct { rhs.with_n(rhs.n * x.n) } else { v.mul(x, rhs)? }
+            }
+            .Off => {
+                let rhs = parse_expr(v, mut p, rbp)?
+                if !x.pct { break .None }
+                rhs.with_n(rhs.n * (1.0 - x.n))
+            }
+            .On => {
+                let rhs = parse_expr(v, mut p, rbp)?
+                if !x.pct { break .None }
+                rhs.with_n(rhs.n * (1.0 + x.n))
+            }
+            .Convert => convert_to(v, mut p, x)?
+            _ => x
+        }
+        continue(next)
+    }
+}
+
+/// Left and right binding power of an infix term; 0 ends the expression.
+priv fn binding(t: Term) -> (u8, u8) {
+    match t {
+        .Convert => (5, 6)
+        .Op(c) => if c == '+' || c == '-' { (10, 11) }
+            else if c == '^' { (31, 30) }
+            else { (20, 21) }
+        .Of | .Off | .On => (25, 26)
+        _ => (0, 0)
+    }
+}
+
+priv fn binary(v: Vocab, op: u8, a: Value, b: Value) -> Option<Value> {
+    if op == '+' { return v.add(a, b, 1.0) }
+    if op == '-' { return v.add(a, b, -1.0) }
+    if op == '*' { return v.mul(a, b) }
+    if op == '/' { return v.div(a, b) }
+    if op == '^' { return v.pow(a, b) }
+    v.modulo(a, b)
+}
+
+/// `x in km`, `x as %`, `x as % of y`.
+priv fn convert_to(v: Vocab, mut p: Parser, x: Value) -> Option<Value> {
+    let t = peek(p)?
+    p.pos += 1
+    match t {
+        .Unit(u) => v.convert(x, u)
+        .Percent => {
+            if peek(p) is .Some(.Of) {
+                p.pos += 1
+                let whole = parse_expr(v, mut p, 26)?
+                let ratio = v.div(x, whole)?
+                return .Some(Value { n: ratio.n, pct: true })
+            }
+            .Some(Value { n: x.n, pct: true })
+        }
+        _ => .None
+    }
+}
+
+priv fn parse_prefix(v: Vocab, mut p: Parser) -> Option<Value> {
+    let t = peek(p)?
+    p.pos += 1
+    let x = match t {
+        .Val(x) => x
+        .Op(c) => {
+            if c != '-' && c != '+' { return .None }
+            let inner = parse_expr(v, mut p, 40)?
+            if c == '-' { inner.with_n(0.0 - inner.n) } else { inner }
+        }
+        .LParen => {
+            let inner = parse_expr(v, mut p, 0)?
+            if peek(p) is .Some(.RParen) { p.pos += 1 }
+            inner
+        }
+        // A currency symbol before its amount: `$20`.
+        .Currency(u) => {
+            let amount = parse_expr(v, mut p, 40)?
+            if amount.unit != NO_UNIT { return .None }
+            Value { n: amount.n, unit: u }
+        }
+        .Func(f) => {
+            let arg = parse_expr(v, mut p, 40)?
+            let n = if func_takes_angle(f) && v.dim(arg.unit) is .Angle {
+                (v.convert(arg, angle_base(v))?).n
+            } else { arg.n }
+            Value.num(apply_func(f, n))
+        }
+        _ => return .None
+    }
+    .Some(postfix(v, mut p, x))
+}
+
+/// Units, `%` and multipliers that follow a number: `5 km`, `20%`, `3k`, `2 million`.
+priv fn postfix(v: Vocab, mut p: Parser, x: Value) -> Value {
+    loop (y: Value = x) {
+        let .Some(t) = peek(p) else { break y }
+        match t {
+            .Percent => {
+                if y.pct { break y }
+                p.pos += 1
+                continue(Value { n: y.n / 100.0, unit: y.unit, pct: true })
+            }
+            .Scale(s) => {
+                p.pos += 1
+                continue(y.with_n(y.n * s))
+            }
+            .Unit(u) => {
+                if y.unit != NO_UNIT || y.pct { break y }
+                p.pos += 1
+                continue(Value { n: y.n, unit: u })
+            }
+            _ => break y
+        }
+    }
+}
+
+priv fn angle_base(v: Vocab) -> u32 {
+    if v.lookup("rad") is .Some(.Unit(u)) { u } else { NO_UNIT }
+}

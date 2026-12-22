@@ -1,0 +1,253 @@
+namespace napkin.calc
+
+/// What a run of bytes on a line is. The lexer decides the kinds it can see on its own
+/// (numbers, symbols, comments); `classify` later refines `Word` into units, operators,
+/// variables and so on, so the editor can color every token the way the evaluator read it.
+@derive(Copy, Eq)
+pub enum Kind {
+    Number
+    Word
+    Op
+    LParen
+    RParen
+    Percent
+    Currency
+    Assign
+    Comma
+    Comment
+    Heading
+    Label
+    // Set by `classify`:
+    Unit
+    Keyword
+    Function
+    Variable
+    Reference
+    Text
+}
+
+/// One token: its kind and the bytes `start..end` of the line it came from.
+@derive(Copy)
+pub struct Token {
+    pub kind: Kind
+    pub start: u64
+    pub end: u64
+    /// The value of a `Number`, the operator byte of an `Op`.
+    pub num: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub enum LineKind { Blank, Heading, Divider, Normal }
+
+/// Splits one line into tokens. Comments (`// ...`, `"..."`), headings (`# ...`) and
+/// labels (`Words:` at the start) become single tokens that evaluation skips.
+pub fn lex(line: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let n = line.len()
+    let first = skip_spaces(line, 0)
+    if first < n && line.byte(first) == '#' {
+        out.push(Token { kind: .Heading, start: first, end: n })
+        return out
+    }
+    let i = label_end(line, first)
+    if i > first { out.push(Token { kind: .Label, start: first, end: i }) }
+    while i < n {
+        let c = line.byte(i)
+        if c == ' ' || c == '\t' { i += 1; continue }
+        if c == '/' && i + 1 < n && line.byte(i + 1) == '/' {
+            out.push(Token { kind: .Comment, start: i, end: n })
+            return out
+        }
+        if c == '"' {
+            let j = i + 1
+            while j < n && line.byte(j) != '"' { j += 1 }
+            let end = if j < n { j + 1 } else { n }
+            out.push(Token { kind: .Comment, start: i, end })
+            i = end
+            continue
+        }
+        if is_digit(c) || (c == '.' && i + 1 < n && is_digit(line.byte(i + 1))) {
+            let (end, value) = scan_number(line, i)
+            out.push(Token { kind: .Number, start: i, end, num: value })
+            i = end
+            continue
+        }
+        if is_word_start(line, i) {
+            let end = word_end(line, i)
+            out.push(Token { kind: .Word, start: i, end })
+            i = end
+            continue
+        }
+        let w = utf8_width(c)
+        let cur = currency_at(line, i)
+        if cur > 0 {
+            out.push(Token { kind: .Currency, start: i, end: i + cur })
+            i += cur
+            continue
+        }
+        let kind: Kind = if c == '(' { .LParen }
+            else if c == ')' { .RParen }
+            else if c == '%' { .Percent }
+            else if c == '=' { .Assign }
+            else if c == ',' { .Comma }
+            else if op_byte(line, i) > 0 { .Op }
+            else { .Text }
+        if kind is .Op {
+            let (op, len) = op_at(line, i)
+            out.push(Token { kind: .Op, start: i, end: i + len, num: op.to_f64() })
+            i += len
+            continue
+        }
+        out.push(Token { kind, start: i, end: i + w })
+        i += w
+    }
+    out
+}
+
+/// What kind of line this is, for totals (blank lines, headings and `---` end a block).
+pub fn line_kind(line: str) -> LineKind {
+    let t = line.trim()
+    if t.is_empty() { return .Blank }
+    if t.byte(0) == '#' { return .Heading }
+    if t.len() >= 3 && is_all(t, '-') { return .Divider }
+    .Normal
+}
+
+priv fn is_all(s: str, c: u8) -> bool {
+    for i in 0..s.len() { if s.byte(i) != c { return false } }
+    true
+}
+
+priv fn skip_spaces(line: str, from: u64) -> u64 {
+    let i = from
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    i
+}
+
+/// `Cost of rent: 1200` labels end after the colon. A colon between digits (`14:45`) is
+/// not a label, and neither is one with nothing but a URL-ish `//` after it.
+priv fn label_end(line: str, from: u64) -> u64 {
+    let n = line.len()
+    let i = from
+    let saw_letter = false
+    while i < n {
+        let c = line.byte(i)
+        if c == ':' {
+            if !saw_letter { return from }
+            if i + 1 < n && line.byte(i + 1) != ' ' && line.byte(i + 1) != '\t' { return from }
+            return i + 1
+        }
+        if c == '/' || c == '"' || c == '=' || c == '#' { return from }
+        if is_alpha(c) { saw_letter = true }
+        i += 1
+    }
+    from
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// Words start with a letter, `_`, or `°` (for `°C`), and continue with letters, digits,
+/// `_` and `°`. Non-ASCII letters are kept inside words so names in any script work.
+priv fn is_word_start(line: str, i: u64) -> bool {
+    let c = line.byte(i)
+    if is_alpha(c) || c == '_' { return true }
+    if c >= 0xC0 { return currency_at(line, i) == 0 && !is_op_scalar(line, i) }
+    false
+}
+
+priv fn word_end(line: str, from: u64) -> u64 {
+    let n = line.len()
+    let i = from
+    while i < n {
+        let c = line.byte(i)
+        if is_alpha(c) || is_digit(c) || c == '_' { i += 1; continue }
+        if c >= 0xC0 && currency_at(line, i) == 0 && !is_op_scalar(line, i) { i += utf8_width(c); continue }
+        if c >= 0x80 && c < 0xC0 { i += 1; continue }
+        break
+    }
+    i
+}
+
+priv fn utf8_width(c: u8) -> u64 {
+    if c < 0x80 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+}
+
+/// `1,234.5`, `.5`, `1e6`, `1_000`. Commas group thousands only when followed by exactly
+/// three digits, so `f(1,2)`-style lists still split.
+priv fn scan_number(line: str, from: u64) -> (u64, f64) {
+    let n = line.len()
+    let digits: str = ""
+    let i = from
+    let seen_dot = false
+    while i < n {
+        let c = line.byte(i)
+        if is_digit(c) { digits.push_byte(c); i += 1; continue }
+        if c == '_' && i + 1 < n && is_digit(line.byte(i + 1)) { i += 1; continue }
+        if c == ',' && !seen_dot && group_of_three(line, i + 1) { i += 1; continue }
+        if c == '.' && !seen_dot && i + 1 < n && is_digit(line.byte(i + 1)) {
+            seen_dot = true
+            digits.push_byte('.')
+            i += 1
+            continue
+        }
+        if (c == 'e' || c == 'E') && exponent_len(line, i + 1) > 0 {
+            let len = exponent_len(line, i + 1)
+            digits.push_byte('e')
+            for k in i + 1..i + 1 + len { digits.push_byte(line.byte(k)) }
+            i += 1 + len
+            break
+        }
+        break
+    }
+    let value = std.num.parse_f64(digits) ?? 0.0
+    (i, value)
+}
+
+priv fn group_of_three(line: str, at: u64) -> bool {
+    if at + 3 > line.len() { return false }
+    for k in at..at + 3 { if !is_digit(line.byte(k)) { return false } }
+    at + 3 == line.len() || !is_digit(line.byte(at + 3))
+}
+
+/// Length of `[+-]digits` after an `e`, or 0 when it is not an exponent (`3em` is a unit).
+priv fn exponent_len(line: str, at: u64) -> u64 {
+    let n = line.len()
+    let i = at
+    if i < n && (line.byte(i) == '+' || line.byte(i) == '-') { i += 1 }
+    let d = i
+    while i < n && is_digit(line.byte(i)) { i += 1 }
+    if i == d { return 0 }
+    if i < n && (is_alpha(line.byte(i)) || line.byte(i) == '_') { return 0 }
+    i - at
+}
+
+/// Byte length of a currency symbol at `i` ($, €, £, ¥, ₹, ₩, ₽), or 0.
+pub fn currency_at(line: str, i: u64) -> u64 {
+    let c = line.byte(i)
+    if c == '$' { return 1 }
+    if c == 0xC2 && i + 1 < line.len() && (line.byte(i + 1) == 0xA3 || line.byte(i + 1) == 0xA5) { return 2 }
+    if c == 0xE2 && i + 2 < line.len() && line.byte(i + 1) == 0x82 {
+        let d = line.byte(i + 2)
+        if d == 0xAC || d == 0xB9 || d == 0xA9 || d == 0xBD { return 3 }
+    }
+    0
+}
+
+/// Operators by their ASCII stand-in: `+ - * / ^ ×(*) ÷(/) −(-)`; `**` becomes `^`.
+priv fn op_at(line: str, i: u64) -> (u8, u64) {
+    let c = line.byte(i)
+    if c == '*' && i + 1 < line.len() && line.byte(i + 1) == '*' { return ('^', 2) }
+    if c == '+' || c == '-' || c == '*' || c == '/' || c == '^' { return (c, 1) }
+    if c == 0xC3 && i + 1 < line.len() {
+        if line.byte(i + 1) == 0x97 { return ('*', 2) }
+        if line.byte(i + 1) == 0xB7 { return ('/', 2) }
+    }
+    if c == 0xE2 && i + 2 < line.len() && line.byte(i + 1) == 0x88 && line.byte(i + 2) == 0x92 { return ('-', 3) }
+    (0, 1)
+}
+
+priv fn op_byte(line: str, i: u64) -> u8 { op_at(line, i).0 }
+
+priv fn is_op_scalar(line: str, i: u64) -> bool { line.byte(i) >= 0x80 && op_byte(line, i) > 0 }

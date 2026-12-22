@@ -1,0 +1,71 @@
+namespace napkin.calc
+
+/// How an answer reads in the answer column: `1,234.5`, `20%`, `$12.50`, `3.2 km`.
+pub fn Vocab.format(v: Vocab, x: Value) -> str {
+    let out: str = ""
+    if !std.f64.is_finite(x.n) { return out }
+    if x.pct {
+        push_number(mut out, x.n * 100.0, v.decimals, false)
+        out.push("%")
+        return out
+    }
+    let u = x.unit.to_u64()
+    if v.units[u].prefix {
+        if x.n < 0.0 { out.push("-") }
+        out.push(v.units[u].symbol)
+        push_number(mut out, x.n.abs(), 2, true)
+        return out
+    }
+    push_number(mut out, x.n, v.decimals, false)
+    if x.unit != NO_UNIT {
+        if v.units[u].symbol != "°" { out.push(" ") }
+        out.push(v.units[u].symbol)
+    }
+    out
+}
+
+/// Appends `x` with thousands separators and `decimals` decimal places; a number below 1
+/// keeps at least two significant digits (`0.0012`). `fixed` keeps trailing zeros (money).
+pub fn push_number(mut out: str, x: f64, decimals: u8, fixed: bool) {
+    let a = x.abs()
+    if a >= 1.0e15 || (a < 1.0e-9 && a > 0.0 && !fixed) {
+        push_scientific(mut out, x)
+        return
+    }
+    let places: u8 = if fixed || a >= 1.0 || a == 0.0 { decimals } else {
+        let zeros = std.f64.floor(0.0 - std.f64.log10(a)).to_u8()
+        std.num.min(std.num.max(decimals, zeros + 2), 12)
+    }
+    let raw: str = ""
+    std.text.push_f64(mut raw, a, places)
+    let dot = raw.find(".") ?? raw.len()
+    let end = raw.len()
+    if !fixed && dot < end {
+        while end > dot + 1 && raw.byte(end - 1) == '0' { end -= 1 }
+        if end == dot + 1 { end = dot }
+    }
+    let negative = x < 0.0 && !is_zero_text(raw, end)
+    if negative { out.push("-") }
+    for i in 0..dot {
+        if i > 0 && (dot - i) % 3 == 0 { out.push(",") }
+        out.push_byte(raw.byte(i))
+    }
+    for i in dot..end { out.push_byte(raw.byte(i)) }
+}
+
+priv fn is_zero_text(raw: str, end: u64) -> bool {
+    for i in 0..end {
+        let c = raw.byte(i)
+        if c != '0' && c != '.' { return false }
+    }
+    true
+}
+
+priv fn push_scientific(mut out: str, x: f64) {
+    let a = x.abs()
+    let e = std.f64.floor(std.f64.log10(a))
+    let m = x / std.f64.pow(10.0, e)
+    push_number(mut out, m, 6, false)
+    out.push("e")
+    std.text.push_i64(mut out, e.to_i64())
+}

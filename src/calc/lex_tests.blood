@@ -1,0 +1,51 @@
+namespace napkin.calc
+
+priv fn kinds(line: str) -> str {
+    let s: str = ""
+    for t in lex(line) {
+        if !s.is_empty() { s.push(" ") }
+        s.push(match t.kind {
+            .Number => "num", .Word => "word", .Op => "op", .LParen => "(", .RParen => ")",
+            .Percent => "%", .Currency => "cur", .Assign => "=", .Comma => ",",
+            .Comment => "comment", .Heading => "heading", .Label => "label", _ => "other"
+        })
+    }
+    s
+}
+
+test "numbers with grouping, decimals and exponents" {
+    let t = lex("1,234.5 + .5 * 2e3")
+    assert t.len() == 5
+    assert t[0].num == 1234.5
+    assert t[2].num == 0.5
+    assert t[4].num == 2000.0
+}
+
+test "a comma only groups exactly three digits" {
+    assert kinds("1,23") == "num , num"
+    assert lex("12,000,000")[0].num == 12000000.0
+}
+
+test "3em is a number then a word, not an exponent" {
+    assert kinds("3em") == "num word"
+}
+
+test "comments, headings and labels" {
+    assert kinds("# Budget 2024") == "heading"
+    assert kinds("rent: 1200 // monthly") == "label num comment"
+    assert kinds("Boeing \"747\" is 386") == "word comment word num"
+    assert kinds("14:45") == "num other num"
+}
+
+test "currency symbols and unicode operators" {
+    assert kinds("$20 × 3") == "cur num op num"
+    assert kinds("€5 ÷ 2 − 1") == "cur num op num op num"
+    assert lex("2 ** 3")[1].num == 94.0
+}
+
+test "line kinds" {
+    assert line_kind("   ") is .Blank
+    assert line_kind("---") is .Divider
+    assert line_kind("# Total") is .Heading
+    assert line_kind("1 + 2") is .Normal
+}

@@ -1,0 +1,76 @@
+namespace napkin.calc
+
+/// A computed answer. Percentages are stored as fractions (`10%` is `n: 0.1, pct: true`).
+@derive(Copy)
+pub struct Value {
+    pub n: f64
+    pub unit: u32 = NO_UNIT
+    pub pct: bool = false
+}
+
+pub fn Value.num(n: f64) -> Value { Value { n } }
+
+pub fn Value.with_n(x: Value, n: f64) -> Value { Value { n, unit: x.unit, pct: x.pct } }
+
+pub fn Vocab.dim(v: Vocab, unit: u32) -> Dim { v.units[unit.to_u64()].dim }
+
+/// `x` expressed in `to`. A bare number takes the unit as given (`5 in km` is 5 km);
+/// a value in another dimension, or another currency, does not convert.
+pub fn Vocab.convert(v: Vocab, x: Value, to: u32) -> Option<Value> {
+    if x.unit == to { return .Some(x) }
+    if x.unit == NO_UNIT { return .Some(Value { n: x.n, unit: to }) }
+    if to == NO_UNIT { return .Some(Value { n: x.n }) }
+    let from = x.unit.to_u64()
+    let dest = to.to_u64()
+    if v.units[from].dim != v.units[dest].dim || v.units[from].dim is .Currency { return .None }
+    let base = x.n * v.units[from].factor + v.units[from].offset
+    .Some(Value { n: (base - v.units[dest].offset) / v.units[dest].factor, unit: to })
+}
+
+/// `a + b` (`sign` 1) or `a - b` (`sign` -1). Adding a percentage to a value scales it
+/// (`200 + 10%` is 220); units convert to the left side's unit.
+pub fn Vocab.add(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value> {
+    if b.pct && !a.pct { return .Some(a.with_n(a.n * (1.0 + sign * b.n))) }
+    if a.pct {
+        if b.unit != NO_UNIT { return .None }
+        return .Some(Value { n: a.n + sign * b.n, pct: true })
+    }
+    if a.unit == NO_UNIT { return .Some(Value { n: a.n + sign * b.n, unit: b.unit }) }
+    if b.unit == NO_UNIT { return .Some(a.with_n(a.n + sign * b.n)) }
+    let same = v.convert(b, a.unit)?
+    .Some(a.with_n(a.n + sign * same.n))
+}
+
+/// Multiplying by a percentage gives a plain number (`50% × 30` is 15). Two values with
+/// units do not multiply: Napkin has no compound units yet.
+pub fn Vocab.mul(v: Vocab, a: Value, b: Value) -> Option<Value> {
+    if a.unit != NO_UNIT && b.unit != NO_UNIT { return .None }
+    let unit = if a.unit != NO_UNIT { a.unit } else { b.unit }
+    let _ = v
+    .Some(Value { n: a.n * b.n, unit })
+}
+
+/// Dividing two values of one dimension gives a plain ratio (`1 km / 100 m` is 10).
+pub fn Vocab.div(v: Vocab, a: Value, b: Value) -> Option<Value> {
+    if b.unit != NO_UNIT {
+        if a.unit == NO_UNIT { return .None }
+        let same = v.convert(b, a.unit)?
+        return .Some(Value.num(a.n / same.n))
+    }
+    .Some(Value { n: a.n / b.n, unit: a.unit, pct: a.pct && !b.pct })
+}
+
+pub fn Vocab.modulo(v: Vocab, a: Value, b: Value) -> Option<Value> {
+    if b.unit != NO_UNIT {
+        if a.unit == NO_UNIT { return .None }
+        let same = v.convert(b, a.unit)?
+        return .Some(a.with_n(std.f64.rem_euclid(a.n, same.n)))
+    }
+    .Some(a.with_n(std.f64.rem_euclid(a.n, b.n)))
+}
+
+pub fn Vocab.pow(v: Vocab, a: Value, b: Value) -> Option<Value> {
+    let _ = v
+    if a.unit != NO_UNIT || b.unit != NO_UNIT { return .None }
+    .Some(Value.num(std.f64.pow(a.n, b.n)))
+}

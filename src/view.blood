@@ -1,0 +1,173 @@
+namespace napkin
+
+pub const LINE_H: f32 = 26.0
+pub const PAD: f32 = 18.0
+/// Room for the window's title bar, which the content runs under.
+pub const TOP: f32 = 34.0
+priv const FONT_PT: f32 = 15.0
+priv const ANSWER_W: f32 = 240.0
+
+/// The colors of the sheet. Token colors follow how the calculator read each word.
+priv fn rgb(hex: u32) -> ui.Color {
+    ui.Color.srgb((hex >> 16).to_u8(), ((hex >> 8) & 255).to_u8(), (hex & 255).to_u8(), 1.0)
+}
+
+priv fn kind_color(k: napkin.calc.Kind) -> ui.Color {
+    match k {
+        .Number => rgb(0xF2F2F2)
+        .Unit | .Currency | .Percent => rgb(0x5FC8D8)
+        .Op | .Keyword | .Assign => rgb(0xC792EA)
+        .Function => rgb(0x82AAFF)
+        .Variable => rgb(0xF5B15E)
+        .Comment => rgb(0x5C6370)
+        .Heading => rgb(0xFFFFFF)
+        .Label => rgb(0x9AA3AF)
+        _ => rgb(0x8B93A1)
+    }
+}
+
+/// Style ids are only valid for one frame, so `draw` interns them once and passes them down.
+@derive(Copy)
+priv struct Styles {
+    font: ui.Font
+    answer: ui.StyleId
+    answer_quiet: ui.StyleId
+    caret: ui.StyleId
+    selection: ui.StyleId
+    line: ui.StyleId
+}
+
+pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
+    let font = ui.Font.sized(FONT_PT, ui.FACE_MONO)
+    let cw = v.measure_text("0000000000", font) / 10.0
+    let top = a.top
+    let st = Styles {
+        font
+        // Answers fade in and out as lines start and stop calculating, and recolor smoothly.
+        answer: v.style(ui.Style { font, color: .Some(rgb(0x7EE0A0)), fade_enter: true, fade_exit: true, animate: true })
+        answer_quiet: v.style(ui.Style { font, color: .Some(rgb(0x6E7F76)), fade_enter: true, fade_exit: true, animate: true })
+        caret: v.style(ui.Style { bg: .Some(rgb(0x7EE0A0)), radius: 1.0 })
+        selection: v.style(ui.Style { bg: .Some(ui.Color.srgb(94u8, 129u8, 172u8, 0.45)), radius: 3.0 })
+        line: v.style(ui.Style { clip_children: true })
+    }
+    let bg = v.style(ui.Style { bg: .Some(rgb(0x1B1D22)) })
+    v.col(EDITOR, ui.Box { w: .Fill, h: .Fill, style: bg, pad: ui.Insets { left: PAD, top: TOP, right: PAD, bottom: PAD } }) { mut v =>
+        let last = std.num.min(a.buf.line_count(), top + a.visible + 1)
+        let start = napkin.edit.nth_line_start(a.buf.text, top)
+        loop (line: u64 = top, at: u64 = start) {
+            if line >= last { break }
+            let end = napkin.edit.line_end(a.buf.text, at)
+            draw_line(a, mut v, st, cw, line, at, end)
+            continue(line + 1, end + 1)
+        }
+    }
+    v.on_input { move e => input(e, top, cw) }
+}
+
+/// One line: its colored tokens, selection and caret on the left; its answer on the right.
+/// The row is keyed by the line's stable id, so its answer animates with the line.
+priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64, start: u64, end: u64) {
+    let id = a.buf.line_ids[line]
+    v.row("l$id", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center, gap: 16.0 }) { mut v =>
+        v.stack("x", ui.Box { w: .Fill, h: .Fill, style: st.line }) { mut v =>
+            draw_selection(a, mut v, st, cw, start, end)
+            v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                draw_tokens(a, mut v, st, cw, line, start, end)
+            }
+            draw_caret(a, mut v, st, cw, start, end)
+        }
+        v.row("a", ui.Box { w: .Fixed { pt: ANSWER_W }, h: .Fill, align: .Center, justify: .End }) { mut v =>
+            if a.results.get_view(line) is .Some(r) && !r.answer.is_empty() {
+                v.text("v$id", r.answer, if r.assigned { st.answer_quiet } else { st.answer })
+            }
+        }
+    }
+}
+
+/// Places each run of text at its exact column, so tokens line up with the caret no matter
+/// how the text leaves measure spaces.
+priv fn draw_tokens(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64, start: u64, end: u64) {
+    let text = a.buf.text
+    let col: u64 = 0
+    let pos = start
+    if a.results.get_view(line) is .Some(r) {
+        for t in r.tokens {
+            col = draw_plain(mut v, st, cw, text, start, pos, start + t.start, col)
+            col = draw_run(mut v, st, cw, text, start, start + t.start, start + t.end, col, kind_color(t.kind))
+            pos = start + t.end
+        }
+    }
+    let _ = draw_plain(mut v, st, cw, text, start, pos, end, col)
+}
+
+/// Draws the words in `a..z` that no token covers, one run per word.
+priv fn draw_plain(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, line_start: u64, a: u64, z: u64, col: u64) -> u64 {
+    let c = col
+    let i = a
+    while i < z {
+        while i < z && text.byte(i) == ' ' { i += 1 }
+        let j = i
+        while j < z && text.byte(j) != ' ' { j += 1 }
+        if j > i { c = draw_run(mut v, st, cw, text, line_start, i, j, c, kind_color(.Text)) }
+        i = j
+    }
+    c
+}
+
+priv fn draw_run(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, line_start: u64, a: u64, z: u64, col: u64, color: ui.Color) -> u64 {
+    let at = napkin.edit.scalars(text, line_start, a)
+    // Keys are columns within the line, so editing one line never re-keys another.
+    if at > col { v.spacer("g$at", .Fixed { pt: (at - col).to_f32() * cw }, .Fixed { pt: 1.0 }) }
+    let s = v.style(ui.Style { font: st.font, color: .Some(color), animate: true })
+    let run: str = ""
+    run.push(text[a..z])
+    let width = napkin.edit.scalars(text, a, z)
+    // A fixed width: `View.text` would shrink a run to share its row with the others.
+    v.text_box("r$at", run, .Fixed { pt: width.to_f32() * cw + 1.0 }, .Hug, s)
+    at + width
+}
+
+priv fn draw_selection(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start: u64, end: u64) {
+    if !a.buf.has_selection() { return }
+    let s = a.buf.sel_start()
+    let e = a.buf.sel_end()
+    if e < start || s > end || (e == start && s < start) { return }
+    let from = std.num.max(s, start)
+    let to = std.num.min(e, end)
+    let c0 = napkin.edit.scalars(a.buf.text, start, from)
+    let w = napkin.edit.scalars(a.buf.text, from, to).to_f32() + if e > end { 0.5 } else { 0.0 }
+    if w <= 0.0 { return }
+    v.row("s", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        v.spacer("s0", .Fixed { pt: c0.to_f32() * cw }, .Fixed { pt: 1.0 })
+        v.rect("s1", ui.Box { w: .Fixed { pt: w * cw }, h: .Fixed { pt: LINE_H - 4.0 }, style: st.selection })
+    }
+}
+
+priv fn draw_caret(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start: u64, end: u64) {
+    let c = a.buf.caret
+    if !a.focused || !a.caret_on || c < start || c > end { return }
+    let col = napkin.edit.scalars(a.buf.text, start, c)
+    v.row("c", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        v.spacer("c0", .Fixed { pt: col.to_f32() * cw - 1.0 }, .Fixed { pt: 1.0 })
+        v.rect("c1", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: LINE_H - 8.0 }, style: st.caret })
+    }
+}
+
+/// Turns raw input on the editor into messages. Typed characters arrive as `Text`, so plain
+/// character keys pass through; Space, Cmd shortcuts and navigation keys come as `Key`.
+priv fn input(e: ui.InputEvent, top: u64, cw: f32) -> ui.Reply<Msg> {
+    let line = top + (std.f32.max(e.y - TOP, 0.0) / LINE_H).to_u64()
+    let col = (std.f32.max(e.x - PAD, 0.0) / cw + 0.5).to_u64()
+    match e.kind {
+        .Key { key, .. } => {
+            if key is .Char { .. } && !e.mods.cmd { return .Pass }
+            .Send(.Key { key, mods: e.mods })
+        }
+        .Text { text } => .Send(.Text { text: text.clone() })
+        .Down { clicks, .. } => .Send(.Press { line, col, clicks, extend: e.mods.shift })
+        .Move => .Send(.Drag { line, col })
+        .Up { .. } => .Send(.Release)
+        .Wheel { dy, .. } => .Send(.Wheel { dy })
+        _ => .Pass
+    }
+}

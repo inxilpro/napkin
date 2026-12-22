@@ -1,0 +1,202 @@
+namespace napkin
+
+/// Everything the window shows. `results` is recalculated only when the text changes.
+pub struct App {
+    pub vocab: napkin.calc.Vocab
+    pub buf: napkin.edit.Buffer
+    pub results: Vec<napkin.calc.LineResult> = []
+    pub calc_rev: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    /// First line shown; the view draws only the lines that fit.
+    pub top: u64 = 0
+    /// Lines that fit in the window, from the last window size.
+    pub visible: u64 = 20
+    /// Wheel movement not yet turned into whole lines.
+    pub wheel: f32 = 0.0
+    pub focused: bool = false
+    /// The mouse button is down in the editor, so pointer moves extend the selection.
+    pub pressing: bool = false
+    pub caret_on: bool = true
+    pub saved_rev: u64 = 0
+    pub path: str = ""
+}
+
+pub enum Msg {
+    Window { info: ui.WindowInfo }
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Text { text: str }
+    /// A press at a line and column; `clicks` counts double and triple clicks.
+    Press { line: u64, col: u64, clicks: u32, extend: bool }
+    Drag { line: u64, col: u64 }
+    Release
+    Wheel { dy: f32 }
+    Blink
+    Save
+}
+
+pub const EDITOR: str = "editor"
+
+priv const WELCOME: str = """
+    # Welcome to Napkin
+    Type a calculation on any line; its answer appears on the right.
+
+    20 + 22
+    $1,200 - 15%
+    10% of 640
+    5 km in miles
+    100 °F in °C
+
+    # Variables and totals
+    rent = $1,450
+    utilities = $180
+    rent + utilities
+    sum
+
+    // Comments, labels: and "quoted text" are ignored.
+    Groceries: $85.40 // weekly
+    """
+
+/// Loads the sheet saved at quit, or the welcome sheet on first launch.
+pub fn App.load() -> App needs { std.sys.Fs, std.sys.Env } {
+    let path = sheet_path()
+    let text = std.sys.Fs.read_text(path) ?? WELCOME
+    let app = App { vocab: napkin.calc.Vocab.standard(), buf: napkin.edit.Buffer.new(text), path }
+    app.saved_rev = app.buf.rev
+    app.recalculate()
+    app
+}
+
+/// `~/Library/Application Support/Napkin/Sheet.txt`.
+priv fn sheet_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/Library/Application Support/Napkin/Sheet.txt"
+}
+
+pub fn App.recalculate(mut a: App) {
+    if a.calc_rev == a.buf.rev { return }
+    a.results = napkin.calc.calculate(a.vocab, a.buf.text)
+    a.calc_rev = a.buf.rev
+}
+
+/// Scrolls so the caret's line is on screen.
+pub fn App.reveal_caret(mut a: App) {
+    let line = napkin.edit.line_of(a.buf.text, a.buf.caret)
+    if line < a.top { a.top = line }
+    if line >= a.top + a.visible { a.top = line + 1 - a.visible }
+}
+
+pub fn App.max_top(a: App) -> u64 {
+    let n = a.buf.line_count()
+    if n > a.visible { n - a.visible } else { 0 }
+}
+
+/// The window's declarations: one standard window, focus changes, and the caret blink.
+pub fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window(ui.app.MAIN, "Napkin", 760.0, 540.0)
+    sh.on_change { info => .Window { info } }
+    if a.focused { sh.every("blink", std.time.millis(530), .Blink) }
+}
+
+pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native, std.sys.Fs } {
+    match move msg {
+        .Window { info } => {
+            if info.focused && !a.focused { cmds.focus(ui.key(EDITOR)) }
+            a.focused = info.focused
+            a.visible = std.num.max(1, ((info.h - TOP - PAD) / LINE_H).to_u64())
+            if a.top > a.max_top() { a.top = a.max_top() }
+            return
+        }
+        .Blink => { a.caret_on = !a.caret_on; return }
+        .Save => { a.save(); return }
+        .Wheel { dy } => {
+            a.wheel += dy
+            let lines = (a.wheel / LINE_H).to_i64()
+            if lines == 0 { return }
+            a.wheel -= lines.to_f32() * LINE_H
+            if lines < 0 {
+                let up = (0 - lines).to_u64()
+                a.top = if up > a.top { 0 } else { a.top - up }
+            } else {
+                a.top = std.num.min(a.top + lines.to_u64(), a.max_top())
+            }
+            return
+        }
+        .Press { line, col, clicks, extend } => {
+            let at = a.buf.offset_at(std.num.min(line, a.buf.line_count() - 1), col)
+            if clicks >= 3 { a.buf.select_around(at, .Line) }
+            else if clicks == 2 { a.buf.select_around(at, .Word) }
+            else { a.buf.move_to(at, extend) }
+            a.buf.goal_col = napkin.edit.NO_GOAL
+            a.pressing = true
+        }
+        .Release => { a.pressing = false; return }
+        .Drag { line, col } => {
+            if !a.pressing { return }
+            let at = a.buf.offset_at(std.num.min(line, a.buf.line_count() - 1), col)
+            a.buf.move_to(at, true)
+        }
+        .Text { text } => a.buf.insert(text)
+        .Key { key, mods } => a.key(key, mods)
+    }
+    a.caret_on = true
+    a.reveal_caret()
+    if a.buf.rev != a.calc_rev {
+        a.recalculate()
+        cmds.after(std.time.millis(400), .Save)
+    }
+}
+
+priv fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { Native } {
+    let by: napkin.edit.Step = if mods.cmd { .Line } else if mods.opt { .Word } else { .Char }
+    match key {
+        .Left => a.buf.left(by, mods.shift)
+        .Right => a.buf.right(by, mods.shift)
+        .Up => if mods.cmd { a.buf.move_to(0, mods.shift) } else { a.buf.vertical(-1, mods.shift) }
+        .Down => if mods.cmd { a.buf.move_to(a.buf.text.len(), mods.shift) } else { a.buf.vertical(1, mods.shift) }
+        .Home => a.buf.move_to(napkin.edit.line_start(a.buf.text, a.buf.caret), mods.shift)
+        .End => a.buf.move_to(napkin.edit.line_end(a.buf.text, a.buf.caret), mods.shift)
+        .Backspace => a.buf.backspace(by)
+        .Delete => a.buf.delete_forward(by)
+        .Enter => a.buf.insert("\n")
+        .Space => a.buf.insert(" ")
+        .Tab => a.buf.insert("    ")
+        .Escape => a.buf.move_to(a.buf.caret, false)
+        .Char { ch } => if mods.cmd { a.command(ch, mods.shift) }
+        _ => {}
+    }
+}
+
+/// Cmd shortcuts: select all, copy, cut, paste, undo, redo.
+priv fn App.command(mut a: App, ch: u32, shift: bool) needs { Native } {
+    if ch == 'a' { a.buf.select_all() }
+    else if ch == 'c' { copy(a.buf.selected()) }
+    else if ch == 'x' {
+        copy(a.buf.selected())
+        a.buf.insert("")
+    }
+    else if ch == 'v' { a.buf.insert(paste()) }
+    else if ch == 'z' && shift { a.buf.redo() }
+    else if ch == 'z' { a.buf.undo() }
+}
+
+priv fn copy(text: str) needs { Native } {
+    if text.is_empty() { return }
+    let _ = Native.clipboard_write(text)
+}
+
+priv fn paste() -> str needs { Native } {
+    let n = Native.clipboard_len()
+    let bytes: Vec<u8> = []
+    for _ in 0..n { bytes.push(0) }
+    let got = Native.clipboard_read(mut bytes)
+    bytes.truncate(got)
+    std.text.from_utf8(bytes) ?? ""
+}
+
+/// Writes the sheet, creating its folder on first save. Failures are ignored: the next
+/// edit tries again.
+pub fn App.save(mut a: App) needs { std.sys.Fs } {
+    if a.saved_rev == a.buf.rev || a.path.is_empty() { return }
+    let dir = std.path.parent(a.path) ?? ""
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    if (try std.sys.write_text(a.path, a.buf.text)) is .Ok(_) { a.saved_rev = a.buf.rev }
+}

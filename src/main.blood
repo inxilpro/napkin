@@ -1,22 +1,21 @@
 namespace napkin
 
-/// Starts Sparkle (see `mac/updater_mac.m`). Returns 1 when the updater is running and 0 when the
-/// app runs outside a bundle that embeds Sparkle, such as a bare `blood build` binary.
-pub extern service Updater {
-    priv fn start() -> i32 = "napkin_updater_start"
+/// The macOS services in `mac/native_mac.m`.
+pub extern service Native {
+    /// Starts Sparkle; 0 when the app runs outside a bundle that embeds it.
+    priv fn start_updater() -> i32 = "napkin_updater_start"
+    priv fn clipboard_len() -> u64 = "napkin_clipboard_len"
+    priv fn clipboard_read(mut out: [u8]) -> u64 = "napkin_clipboard_read"
+    priv fn clipboard_write(text: [u8]) -> i32 = "napkin_clipboard_write"
 }
 
-@derive(Copy, Eq) pub enum Msg { Noop }
-
-@derive(Copy) pub struct State {}
-
-fn draw(_s: State, mut _v: ui.View<Msg>) {}
-
-fn on(mut _s: State, move _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
-
 pub fn main() -> u8 {
-    provide { Updater, ui.WindowHost } {
-        Updater.start()
-        ui.app.run("Napkin", 900.0, 600.0, State {}, draw, on)
+    provide { Native, ui.WindowHost, std.sys.Host } {
+        let _ = Native.start_updater()
+        let app = App.load()
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        while r.next(mut app, shell, draw, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {}
     }
+    0
 }

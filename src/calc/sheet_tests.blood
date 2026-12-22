@@ -1,0 +1,149 @@
+namespace napkin.calc
+
+/// The answer column for `text`, one answer per line joined by ` | `.
+priv fn answers(text: str) -> str {
+    let v = Vocab.standard()
+    let out: str = ""
+    let rs = calculate(v, text)
+    for i in 0..rs.len() {
+        if i > 0 { out.push(" | ") }
+        out.push(rs[i].answer)
+    }
+    out
+}
+
+priv fn answer(line: str) -> str { answers(line) }
+
+test "arithmetic and precedence" {
+    assert answer("1 + 2 * 3") == "7"
+    assert answer("(1 + 2) * 3") == "9"
+    assert answer("2 ^ 3 ^ 2") == "512"
+    assert answer("-3 + 10") == "7"
+    assert answer("7 / 2") == "3.5"
+    assert answer("0.1 + 0.2") == "0.3"
+    assert answer("1 / 3") == "0.33"
+}
+
+test "operator words from the Soulver reference" {
+    assert answer("30 plus 20") == "50"
+    assert answer("3,000 minus 12") == "2,988"
+    assert answer("3 multiplied by 4") == "12"
+    assert answer("1,000 divided by 200") == "5"
+    assert answer("3 to the power of 2") == "9"
+    assert answer("21 mod 5") == "1"
+    assert answer("3 x 4") == "12"
+    assert answer("6 × 7 ÷ 2 − 1") == "20"
+}
+
+test "percentages from the Soulver reference" {
+    assert answer("10% of 200") == "20"
+    assert answer("25% × 200") == "50"
+    assert answer("200 + 10%") == "220"
+    assert answer("10% on 200") == "220"
+    assert answer("200 - 10%") == "180"
+    assert answer("10% off 200") == "180"
+    assert answer("10% + 20%") == "30%"
+    assert answer("30% + 0.4") == "70%"
+    assert answer("50% × 30") == "15"
+    assert answer("0.35 as %") == "35%"
+    assert answer("20 as % of 200") == "10%"
+}
+
+test "words around numbers are commentary" {
+    assert answer("3 apples + 4 apples") == "7"
+    assert answer("I paid 40 for 2 tickets") == "2"
+    assert answer("no numbers here") == ""
+}
+
+test "comments, labels and headings are skipped" {
+    assert answer("// 1 + 2") == ""
+    assert answer("1 + 2 // plus 10") == "3"
+    assert answer("rent: 1200") == "1,200"
+    assert answer("Boeing \"747\" is 386") == "386"
+    assert answer("# 2024 budget") == ""
+}
+
+test "multipliers" {
+    assert answer("3k") == "3,000"
+    assert answer("2.5 million") == "2,500,000"
+    assert answer("2 dozen") == "24"
+}
+
+test "units convert within a dimension" {
+    assert answer("1 km in m") == "1,000 m"
+    assert answer("5 km + 300 m") == "5.3 km"
+    assert answer("12 inches in cm") == "30.48 cm"
+    assert answer("6 in + 6 in") == "12 in"
+    assert answer("1 mile to km") == "1.61 km"
+    assert answer("100 °C in °F") == "212 °F"
+    assert answer("32 fahrenheit to celsius") == "0 °C"
+    assert answer("1 GB in MB") == "1,000 MB"
+    assert answer("1 GiB in MiB") == "1,024 MiB"
+    assert answer("2 hours in minutes") == "120 min"
+    assert answer("1 km / 100 m") == "10"
+    assert answer("5 km + 2 kg") == ""
+}
+
+test "kelvin K and thousand k stay apart" {
+    assert answer("300 K in °C") == "26.85 °C"
+    assert answer("300k") == "300,000"
+}
+
+test "currencies" {
+    assert answer("$20 + $5.5") == "$25.50"
+    assert answer("$100 - 15%") == "$85.00"
+    assert answer("20 usd * 3") == "$60.00"
+    assert answer("€10 + $10") == ""
+    assert answer("item 51 = $775.76") == "$775.76"
+}
+
+test "functions and constants" {
+    assert answer("sqrt 16 + 9") == "13"
+    assert answer("sqrt(16 + 9)") == "5"
+    assert answer("square root of 81") == "9"
+    assert answer("round 2.6") == "3"
+    assert answer("sin 30°") == "0.5"
+    assert answer("pi * 2") == "6.28"
+}
+
+test "variables, including multi-word names" {
+    assert answers("rate = 25\nhours = 8\nrate * hours") == "25 | 8 | 200"
+    assert answers("monthly rent = $1,200\nmonthly rent * 12") == "$1,200.00 | $14,400.00"
+}
+
+test "prev, sum and average" {
+    assert answers("10\nprev * 2") == "10 | 20"
+    assert answers("10\n20\n30\nsum") == "10 | 20 | 30 | 60"
+    assert answers("10\n20\n\n5\ntotal") == "10 | 20 |  | 5 | 5"
+    assert answers("$10\n$20\naverage") == "$10.00 | $20.00 | $15.00"
+    assert answers("3.49\n4.25\n$12\nsum") == "3.49 | 4.25 | $12.00 | $19.74"
+    assert answers("1 km\n500 m\n2\nsum") == "1 km | 500 m | 2 | 3.5 km"
+    assert answers("# Food\n4\n6\nsum\n# Rent\n100\nsum") == " | 4 | 6 | 10 |  | 100 | 100"
+}
+
+test "formatting" {
+    assert answer("1234567.891") == "1,234,567.89"
+    assert answer("-1234") == "-1,234"
+    assert answer("10 ^ 20") == "1e20"
+    assert answer("0.000001") == "0.000001"
+    assert answer("0.00123456") == "0.0012"
+    assert answer("2 / 3 * 100") == "66.67"
+}
+
+test "words are colored the way they were read" {
+    let v = Vocab.standard()
+    let rs = calculate(v, "rent = 5 km in miles plus foo")
+    let t = rs[0].tokens
+    assert t[0].kind is .Variable
+    assert t[2].kind is .Number
+    assert t[3].kind is .Unit
+    assert t[4].kind is .Keyword
+    assert t[5].kind is .Unit
+    assert t[6].kind is .Keyword
+    assert t[7].kind is .Text
+}
+
+test "a trailing operator keeps the answer so far" {
+    assert answer("12 +") == "12"
+    assert answer("5 km in") == "5 km"
+}

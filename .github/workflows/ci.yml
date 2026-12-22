@@ -35,5 +35,8 @@ jobs:
           blood --version
           blood check
 
+      - name: Test
+        run: blood test src/
+
       - name: Build Napkin.app
         run: scripts/build-app.sh --version 0.0.0

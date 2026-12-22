@@ -1,6 +1,38 @@
 # Napkin
 
-A native macOS app written in [Blood](https://blood-lang.org). For now it opens one empty window.
+A notepad calculator for macOS, in the spirit of [Soulver](https://soulver.app) and
+[Numi](https://numi.app), written in [Blood](https://blood-lang.org). Type math in plain words on
+the left; answers appear on the right as you type.
+
+```text
+# Trip budget
+flights = $1,240                 $1,240.00
+hotel = 4 nights * $189          $756.00
+food = 30% of hotel              $226.80
+flights + hotel + food           $2,222.80
+
+5 km + 300 m in mi               3.29 mi
+100 °C in °F                     212 °F
+1 GiB in MiB                     1,024 MiB
+```
+
+## What it understands
+
+- Arithmetic with `+ - * / ^ mod`, parentheses, and the words `plus`, `minus`, `times`,
+  `multiplied by`, `divided by`, `to the power of`, plus `×`, `÷` and `−`.
+- Percentages: `10% of 200`, `200 + 10%`, `10% off 200`, `10% on 200`, `0.35 as %`,
+  `20 as % of 200`.
+- Units of length, mass, time, data (decimal and binary), temperature, volume, area and angle,
+  with conversion by `in`, `to` or `as`, and currencies (`$ € £ ¥ ₹`, `usd`, `euros`...). There
+  are no exchange rates yet, so mixing currencies gives no answer.
+- Multipliers (`3k`, `2.5 million`, `2 dozen`), constants (`pi`, `e`) and functions (`sqrt`,
+  `cbrt`, `round`, `floor`, `ceil`, `abs`, `ln`, `log`, `sin`...).
+- Variables, including multi-word names (`monthly rent = $1,200`), `prev` for the line above, and
+  `sum`/`total` and `average` over the block of lines above (up to a blank line or heading).
+- Notes stay out of the way: other words are commentary (`3 apples + 4 apples`), and `label:`,
+  `// comments`, `"quoted text"` and `# headings` are ignored.
+
+The sheet saves itself to `~/Library/Application Support/Napkin/Sheet.txt`.
 
 ## Build and run
 
@@ -15,10 +47,15 @@ export PATH="$HOME/.blood/bin:$PATH"
 Then:
 
 ```sh
+blood pkg fetch                 # once, on a fresh checkout
+blood test src/                 # the engine and editor tests
 blood run                       # build and run the bare binary (no updater)
 scripts/build-app.sh            # build/Napkin.app, ad hoc signed, Sparkle embedded
 open build/Napkin.app
 ```
+
+To teach Napkin new words, units or syntax, see
+[Documentation/EXTENDING.md](Documentation/EXTENDING.md).
 
 ## Releases and updates
 
