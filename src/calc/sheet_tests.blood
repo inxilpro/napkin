@@ -84,6 +84,22 @@ test "units convert within a dimension" {
     assert answer("5 km + 2 kg") == ""
 }
 
+test "quantities side by side add up, and time parts make a duration" {
+    assert answer("4h 54m") == "4 hr 54 min"
+    assert answer("4h54m") == "4 hr 54 min"
+    assert answer("3 hours 5 minutes 10 seconds") == "3 hr 5 min 10 s"
+    assert answer("3h 5m 10s in seconds") == "11,110 s"
+    assert answer("1h20m + 45m") == "2 hr 5 min"
+    assert answer("1m 30s") == "1 min 30 s"
+    assert answer("2 days 3h") == "2 days 3 hr"
+    assert answer("4h 54m * 2") == "9 hr 48 min"
+    assert answer("5 ft 3 in") == "5.25 ft"
+    assert answer("1 km 200 m") == "1.2 km"
+    assert answer("10 m") == "10 m"
+    assert answer("4 h") == "4 h"
+    assert answer("$5 3 apples") == "3"
+}
+
 test "kelvin K and thousand k stay apart" {
     assert answer("300 K in °C") == "26.85 °C"
     assert answer("300k") == "300,000"

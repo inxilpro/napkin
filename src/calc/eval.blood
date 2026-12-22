@@ -281,7 +281,25 @@ priv fn parse_prefix(v: Vocab, mut p: Parser) -> Option<Value> {
         }
         _ => return .None
     }
-    .Some(postfix(v, mut p, x))
+    let q = postfix(v, mut p, x)
+    .Some(beside(v, mut p, q))
+}
+
+/// Quantities written side by side add up: `4h 54m`, `5 ft 3 in`, `1 km 200 m`. Parts of a
+/// time become a duration that reads `4 hr 54 min`.
+priv fn beside(v: Vocab, mut p: Parser, x: Value) -> Value {
+    if x.unit == NO_UNIT || x.pct || v.dim(x.unit) is .Currency || v.dim(x.unit) is .Temperature { return x }
+    let .Some(.Val(n)) = peek(p) else { return x }
+    if !(p.terms.get_cloned(p.pos + 1) is .Some(.Unit(_))) { return x }
+    let save = p.pos
+    p.pos += 1
+    let part = postfix(v, mut p, n)
+    let y = beside(v, mut p, part)
+    let .Some(sum) = v.add(x, y, 1.0) else {
+        p.pos = save
+        return x
+    }
+    Value { n: sum.n, unit: sum.unit, span: v.dim(sum.unit) is .Time }
 }
 
 /// Units, `%` and multipliers that follow a number: `5 km`, `20%`, `3k`, `2 million`.

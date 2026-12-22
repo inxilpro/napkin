@@ -42,6 +42,34 @@ int32_t napkin_clipboard_write(const uint8_t *text, size_t len) {
     }
 }
 
+// The PNG is the window's last frame at backing scale, so the crop scales points to pixels
+// by the image height over the window height.
+int32_t napkin_copy_snapshot(const uint8_t *path, size_t len, float y, float h, float win_h) {
+    @autoreleasepool {
+        NSString *p = [[NSString alloc] initWithBytes:path length:len encoding:NSUTF8StringEncoding];
+        if (p == nil || win_h <= 0) return 0;
+        NSData *data = [NSData dataWithContentsOfFile:p];
+        [NSFileManager.defaultManager removeItemAtPath:p error:nil];
+        NSBitmapImageRep *full = data ? [NSBitmapImageRep imageRepWithData:data] : nil;
+        if (full == nil) return 0;
+        CGFloat scale = (CGFloat)full.pixelsHigh / win_h;
+        CGRect rect = CGRectIntegral(CGRectMake(0, y * scale, full.pixelsWide, h * scale));
+        rect = CGRectIntersection(rect, CGRectMake(0, 0, full.pixelsWide, full.pixelsHigh));
+        if (CGRectIsEmpty(rect)) return 0;
+        CGImageRef cropped = CGImageCreateWithImageInRect(full.CGImage, rect);
+        if (cropped == NULL) return 0;
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cropped];
+        CGImageRelease(cropped);
+        // Points, so the picture pastes at the size it had on screen.
+        rep.size = NSMakeSize(rect.size.width / scale, rect.size.height / scale);
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        if (png == nil) return 0;
+        NSPasteboard *pb = NSPasteboard.generalPasteboard;
+        [pb clearContents];
+        return [pb setData:png forType:NSPasteboardTypePNG] ? 1 : 0;
+    }
+}
+
 // ---- Sparkle ------------------------------------------------------------------------------
 
 static id g_updater_controller = nil;

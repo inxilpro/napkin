@@ -29,6 +29,9 @@ v.words("grand", .Scale(1000.0))
 v.currency("₩", "krw, won")
 ```
 
+When an abbreviation means different units in different places, register the alternate
+reading: `v.reads_as("m", "min")` makes `m` mean minutes beside a time (`4h 54m`, `1m 30s`).
+
 The first argument of `unit` is the symbol answers print; the second lists every spelling,
 including multi-word ones. A unit's factor converts it to its dimension's base unit (metre,
 kilogram, second, byte, kelvin, litre, square metre, radian). Phrases match case-insensitively

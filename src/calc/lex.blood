@@ -73,7 +73,9 @@ pub fn lex(line: str) -> Vec<Token> {
             continue
         }
         if is_word_start(line, i) {
-            let end = word_end(line, i)
+            // A unit glued to its number ends at the next number: `4h54m` is 4 h 54 m.
+            let glued = out.len() > 0 && out[out.len() - 1].kind is .Number && out[out.len() - 1].end == i
+            let end = word_end(line, i, glued)
             out.push(Token { kind: .Word, start: i, end })
             i = end
             continue
@@ -157,17 +159,25 @@ priv fn is_word_start(line: str, i: u64) -> bool {
     false
 }
 
-priv fn word_end(line: str, from: u64) -> u64 {
+priv fn word_end(line: str, from: u64, glued: bool) -> u64 {
     let n = line.len()
     let i = from
     while i < n {
         let c = line.byte(i)
+        if glued && is_digit(c) && starts_part(line, i) { break }
         if is_alpha(c) || is_digit(c) || c == '_' { i += 1; continue }
         if c >= 0xC0 && currency_at(line, i) == 0 && !is_op_scalar(line, i) { i += utf8_width(c); continue }
         if c >= 0x80 && c < 0xC0 { i += 1; continue }
         break
     }
     i
+}
+
+/// Digits at `i` followed by a letter start the next part of `4h54m` (`km2` stays whole).
+priv fn starts_part(line: str, i: u64) -> bool {
+    let j = i
+    while j < line.len() && is_digit(line.byte(j)) { j += 1 }
+    j < line.len() && is_alpha(line.byte(j))
 }
 
 priv fn utf8_width(c: u8) -> u64 {

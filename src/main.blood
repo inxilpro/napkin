@@ -7,6 +7,9 @@ pub extern service Native {
     priv fn clipboard_len() -> u64 = "napkin_clipboard_len"
     priv fn clipboard_read(mut out: [u8]) -> u64 = "napkin_clipboard_read"
     priv fn clipboard_write(text: [u8]) -> i32 = "napkin_clipboard_write"
+    /// Crops the PNG at `path` to rows `y..y+h` (points of a window `win_h` points tall),
+    /// copies it to the clipboard, and deletes the file.
+    priv fn copy_snapshot(path: [u8], y: f32, h: f32, win_h: f32) -> i32 = "napkin_copy_snapshot"
 }
 
 pub fn main() -> u8 {
@@ -15,7 +18,20 @@ pub fn main() -> u8 {
         let app = App.load()
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
-        while r.next(mut app, shell, draw, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {}
+        while r.next(mut app, shell, draw, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
+            // The turn that set `.Asked` drew before the frame without the caret was ready,
+            // so take one more turn to draw it, then copy it and draw the caret again.
+            match app.snap {
+                .Asked => app.snap = .Drawn
+                .Drawn => {
+                    snapshot(mut r, app)
+                    app.snap = .Off
+                }
+                .Off => continue
+            }
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+        }
     }
     0
 }

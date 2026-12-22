@@ -9,6 +9,10 @@ pub fn Vocab.format(v: Vocab, x: Value) -> str {
         out.push("%")
         return out
     }
+    if x.span {
+        push_span(v, mut out, x)
+        return out
+    }
     let u = x.unit.to_u64()
     if v.units[u].prefix {
         if x.n < 0.0 { out.push("-") }
@@ -22,6 +26,30 @@ pub fn Vocab.format(v: Vocab, x: Value) -> str {
         out.push(v.units[u].symbol)
     }
     out
+}
+
+/// A duration in parts: `4 hr 54 min`, `2 days 3 hr`, `1 min 30.5 s`.
+priv fn push_span(v: Vocab, mut out: str, x: Value) {
+    let secs = x.n * v.units[x.unit.to_u64()].factor
+    if secs < 0.0 { out.push("-") }
+    // Rounded to hundredths of a second so 0.1 h does not print as 5 min 59.99 s.
+    let left = std.f64.round(secs.abs() * 100.0) / 100.0
+    let names: [str; 3] = ["days", "hr", "min"]
+    let sizes: [f64; 3] = [86400.0, 3600.0, 60.0]
+    for i in 0..3 {
+        let k = std.f64.floor(left / sizes[i])
+        if k >= 1.0 {
+            if !out.is_empty() && out != "-" { out.push(" ") }
+            push_number(mut out, k, 0, false)
+            out.push(if k == 1.0 && i == 0 { " day" } else { " ${names[i]}" })
+            left -= k * sizes[i]
+        }
+    }
+    if left > 0.0 || out.is_empty() || out == "-" {
+        if !out.is_empty() && out != "-" { out.push(" ") }
+        push_number(mut out, left, 2, false)
+        out.push(" s")
+    }
 }
 
 /// Appends `x` with thousands separators and `decimals` decimal places; a number below 1

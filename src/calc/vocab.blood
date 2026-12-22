@@ -54,10 +54,19 @@ pub struct Vocab {
     /// Lowercased, single-spaced phrases. Case-sensitive phrases are stored with a leading
     /// `=` and their exact spelling (`=K` for kelvin, `=M` for million).
     pub phrases: Map<str, Meaning>
+    /// Units that read as another unit next to a value of that unit's dimension.
+    pub rereads: Vec<Reread> = []
     /// The longest phrase, in words.
     pub max_words: u64
     /// Decimal places answers show (numbers below 1 keep two significant digits).
     pub decimals: u8 = 2
+}
+
+/// `from` reads as `to` beside a value in `to`'s dimension: `m` is minutes in `4h 54m`.
+@derive(Copy)
+pub struct Reread {
+    pub from: u32
+    pub to: u32
 }
 
 /// Index of the "no unit" entry in `Vocab.units`.
@@ -137,6 +146,7 @@ pub fn Vocab.standard() -> Vocab {
     v.unit("weeks", "wk, week, weeks", .Time, 604800.0)
     v.unit("months", "month, months", .Time, 2629746.0)
     v.unit("years", "yr, yrs, year, years", .Time, 31556952.0)
+    v.reads_as("m", "min")
 
     // Data (base: byte). kB, MB and GB are decimal; KiB, MiB and GiB are binary.
     v.unit("bits", "bit, bits", .Data, 0.125)
@@ -219,6 +229,26 @@ pub fn Vocab.currency(mut v: Vocab, symbol: str, names: str) {
     let s: str = "="
     s.push(symbol)
     v.phrases.insert(s, .Unit(id))
+}
+
+/// Lets the unit with symbol `from` read as the one with symbol `to` beside a value in
+/// `to`'s dimension.
+pub fn Vocab.reads_as(mut v: Vocab, from: str, to: str) {
+    let f = v.unit_symbol(from)
+    let t = v.unit_symbol(to)
+    if f != NO_UNIT && t != NO_UNIT { v.rereads.push(Reread { from: f, to: t }) }
+}
+
+priv fn Vocab.unit_symbol(v: Vocab, symbol: str) -> u32 {
+    for i in 1..v.units.len() { if v.units[i].symbol == symbol { return i.to_u32() } }
+    NO_UNIT
+}
+
+/// `unit`, or the unit it reads as in dimension `dim`.
+pub fn Vocab.reread(v: Vocab, unit: u32, dim: Dim) -> u32 {
+    if v.dim(unit) == dim { return unit }
+    for r in v.rereads { if r.from == unit && v.dim(r.to) == dim { return r.to } }
+    unit
 }
 
 /// The meaning of `phrase` (words joined by single spaces), checking the exact spelling

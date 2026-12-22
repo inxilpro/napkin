@@ -60,6 +60,16 @@ test "word and line movement" {
     assert b.selected() == "1,200.50 usd"
 }
 
+test "line movement stays on its line" {
+    let b = Buffer.new("ab\ncd")
+    b.move_to(2, false)
+    b.right(.Line, false)
+    assert b.caret == 2
+    b.move_to(3, false)
+    b.left(.Line, false)
+    assert b.caret == 3
+}
+
 test "up and down keep the goal column across a short line" {
     let b = Buffer.new("123456\n12\n123456")
     b.move_to(5, false)

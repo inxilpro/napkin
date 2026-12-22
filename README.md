@@ -25,6 +25,8 @@ flights + hotel + food           $2,222.80
 - Units of length, mass, time, data (decimal and binary), temperature, volume, area and angle,
   with conversion by `in`, `to` or `as`, and currencies (`$ € £ ¥ ₹`, `usd`, `euros`...). There
   are no exchange rates yet, so mixing currencies gives no answer.
+- Quantities written side by side add up: `4h 54m` is `4 hr 54 min`, `5 ft 3 in` is
+  `5.25 ft`, and `1h20m + 45m` is `2 hr 5 min`. Next to a time, `m` means minutes.
 - Multipliers (`3k`, `2.5 million`, `2 dozen`), constants (`pi`, `e`) and functions (`sqrt`,
   `cbrt`, `round`, `floor`, `ceil`, `abs`, `ln`, `log`, `sin`...).
 - Variables, including multi-word names (`monthly rent = $1,200`), `prev` for the line above, and
@@ -32,7 +34,8 @@ flights + hotel + food           $2,222.80
 - Notes stay out of the way: other words are commentary (`3 apples + 4 apples`), and `label:`,
   `// comments`, `"quoted text"` and `# headings` are ignored.
 
-The sheet saves itself to `~/Library/Application Support/Napkin/Sheet.txt`.
+The sheet saves itself to `~/Library/Application Support/Napkin/Sheet.txt`. Press
+Cmd-Shift-C to copy a picture of the lines on screen, down to the last one with text.
 
 ## Build and run
 

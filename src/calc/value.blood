@@ -6,21 +6,24 @@ pub struct Value {
     pub n: f64
     pub unit: u32 = NO_UNIT
     pub pct: bool = false
+    /// A duration built from parts (`4h 54m`), which reads as `4 hr 54 min`.
+    pub span: bool = false
 }
 
 pub fn Value.num(n: f64) -> Value { Value { n } }
 
-pub fn Value.with_n(x: Value, n: f64) -> Value { Value { n, unit: x.unit, pct: x.pct } }
+pub fn Value.with_n(x: Value, n: f64) -> Value { Value { n, unit: x.unit, pct: x.pct, span: x.span } }
 
 pub fn Vocab.dim(v: Vocab, unit: u32) -> Dim { v.units[unit.to_u64()].dim }
 
 /// `x` expressed in `to`. A bare number takes the unit as given (`5 in km` is 5 km);
-/// a value in another dimension, or another currency, does not convert.
+/// a value in another dimension, or another currency, does not convert, unless its unit
+/// reads differently there (`m` is minutes next to a time).
 pub fn Vocab.convert(v: Vocab, x: Value, to: u32) -> Option<Value> {
     if x.unit == to { return .Some(x) }
     if x.unit == NO_UNIT { return .Some(Value { n: x.n, unit: to }) }
     if to == NO_UNIT { return .Some(Value { n: x.n }) }
-    let from = x.unit.to_u64()
+    let from = v.reread(x.unit, v.dim(to)).to_u64()
     let dest = to.to_u64()
     if v.units[from].dim != v.units[dest].dim || v.units[from].dim is .Currency { return .None }
     let base = x.n * v.units[from].factor + v.units[from].offset
@@ -35,10 +38,12 @@ pub fn Vocab.add(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value> {
         if b.unit != NO_UNIT { return .None }
         return .Some(Value { n: a.n + sign * b.n, pct: true })
     }
-    if a.unit == NO_UNIT { return .Some(Value { n: a.n + sign * b.n, unit: b.unit }) }
+    if a.unit == NO_UNIT { return .Some(Value { n: a.n + sign * b.n, unit: b.unit, span: b.span }) }
     if b.unit == NO_UNIT { return .Some(a.with_n(a.n + sign * b.n)) }
-    let same = v.convert(b, a.unit)?
-    .Some(a.with_n(a.n + sign * same.n))
+    // `1m 30s`: the left side may be the one that reads differently.
+    let left = if v.convert(b, a.unit) is .Some(_) { a } else { Value { n: a.n, unit: v.reread(a.unit, v.dim(b.unit)), span: a.span } }
+    let same = v.convert(b, left.unit)?
+    .Some(Value { n: left.n + sign * same.n, unit: left.unit, span: a.span || b.span })
 }
 
 /// Multiplying by a percentage gives a plain number (`50% × 30` is 15). Two values with
@@ -47,7 +52,7 @@ pub fn Vocab.mul(v: Vocab, a: Value, b: Value) -> Option<Value> {
     if a.unit != NO_UNIT && b.unit != NO_UNIT { return .None }
     let unit = if a.unit != NO_UNIT { a.unit } else { b.unit }
     let _ = v
-    .Some(Value { n: a.n * b.n, unit })
+    .Some(Value { n: a.n * b.n, unit, span: a.span || b.span })
 }
 
 /// Dividing two values of one dimension gives a plain ratio (`1 km / 100 m` is 10).
@@ -57,7 +62,7 @@ pub fn Vocab.div(v: Vocab, a: Value, b: Value) -> Option<Value> {
         let same = v.convert(b, a.unit)?
         return .Some(Value.num(a.n / same.n))
     }
-    .Some(Value { n: a.n / b.n, unit: a.unit, pct: a.pct && !b.pct })
+    .Some(Value { n: a.n / b.n, unit: a.unit, pct: a.pct && !b.pct, span: a.span })
 }
 
 pub fn Vocab.modulo(v: Vocab, a: Value, b: Value) -> Option<Value> {

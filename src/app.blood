@@ -16,9 +16,18 @@ pub struct App {
     /// The mouse button is down in the editor, so pointer moves extend the selection.
     pub pressing: bool = false
     pub caret_on: bool = true
+    /// Cmd-Shift-C asked for a picture of the sheet: frames hide the caret and selection
+    /// while this is set, and the run loop copies the first one drawn that way.
+    pub snap: Snap = .Off
+    /// Window height in points, to map the picture's rows to pixels.
+    pub win_h: f32 = 0.0
     pub saved_rev: u64 = 0
     pub path: str = ""
 }
+
+/// Where a Cmd-Shift-C picture is: asked for, then drawn without the caret, then copied.
+@derive(Copy, Eq)
+pub enum Snap { Off, Asked, Drawn }
 
 pub enum Msg {
     Window { info: ui.WindowInfo }
@@ -101,6 +110,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
         .Window { info } => {
             if info.focused && !a.focused { cmds.focus(ui.key(EDITOR)) }
             a.focused = info.focused
+            a.win_h = info.h
             a.visible = std.num.max(1, ((info.h - TOP - PAD) / LINE_H).to_u64())
             if a.top > a.max_top() { a.top = a.max_top() }
             return
@@ -165,9 +175,10 @@ priv fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { Native } {
     }
 }
 
-/// Cmd shortcuts: select all, copy, cut, paste, undo, redo.
+/// Cmd shortcuts: select all, copy, cut, paste, undo, redo, and copy the sheet as a picture.
 priv fn App.command(mut a: App, ch: u32, shift: bool) needs { Native } {
     if ch == 'a' { a.buf.select_all() }
+    else if ch == 'c' && shift { a.snap = .Asked }
     else if ch == 'c' { copy(a.buf.selected()) }
     else if ch == 'x' {
         copy(a.buf.selected())
@@ -190,6 +201,32 @@ priv fn paste() -> str needs { Native } {
     let got = Native.clipboard_read(mut bytes)
     bytes.truncate(got)
     std.text.from_utf8(bytes) ?? ""
+}
+
+/// Lines shown from `top` through the last one with text, so a picture leaves out the empty
+/// space below the sheet.
+pub fn App.filled_rows(a: App) -> u64 {
+    let last = std.num.min(a.buf.line_count(), a.top + a.visible)
+    let rows: u64 = 0
+    for line in a.top..last {
+        if a.results.get_view(line) is .Some(r) && !(r.kind is .Blank) { rows = line - a.top + 1 }
+    }
+    rows
+}
+
+/// Copies the sheet's filled lines to the clipboard as a PNG, from the frame just drawn
+/// without the caret.
+pub fn snapshot(mut r: ui.app.Runner<ui.app.Main, Msg>, a: App) needs { Native, ui.WindowHost, std.sys.Env } {
+    let rows = a.filled_rows()
+    if rows == 0 || a.win_h <= 0.0 { return }
+    let dir = std.sys.Env.var("TMPDIR") ?? "/tmp/"
+    let path = "${dir}napkin-snapshot.png"
+    let y = TOP - PAD
+    let h = rows.to_f32() * LINE_H + 2.0 * PAD
+    let win_h = a.win_h
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        if w.screenshot(path) { let _ = Native.copy_snapshot(path, y, h, win_h) }
+    }
 }
 
 /// Writes the sheet, creating its folder on first save. Failures are ignored: the next

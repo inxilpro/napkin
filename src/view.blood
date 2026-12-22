@@ -71,9 +71,7 @@ priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64, s
     v.row("l$id", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center, gap: 16.0 }) { mut v =>
         v.stack("x", ui.Box { w: .Fill, h: .Fill, style: st.line }) { mut v =>
             draw_selection(a, mut v, st, cw, start, end)
-            v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-                draw_tokens(a, mut v, st, cw, line, start, end)
-            }
+            draw_tokens(a, mut v, st, cw, line, start, end)
             draw_caret(a, mut v, st, cw, start, end)
         }
         v.row("a", ui.Box { w: .Fixed { pt: ANSWER_W }, h: .Fill, align: .Center, justify: .End }) { mut v =>
@@ -84,51 +82,51 @@ priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64, s
     }
 }
 
-/// Places each run of text at its exact column, so tokens line up with the caret no matter
-/// how the text leaves measure spaces.
+/// Draws the line's text as colored runs, one per token or word.
 priv fn draw_tokens(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64, start: u64, end: u64) {
     let text = a.buf.text
-    let col: u64 = 0
     let pos = start
     if a.results.get_view(line) is .Some(r) {
         for t in r.tokens {
-            col = draw_plain(mut v, st, cw, text, start, pos, start + t.start, col)
-            col = draw_run(mut v, st, cw, text, start, start + t.start, start + t.end, col, kind_color(t.kind))
+            draw_plain(mut v, st, cw, text, start, pos, start + t.start)
+            draw_run(mut v, st, cw, text, start, start + t.start, start + t.end, kind_color(t.kind))
             pos = start + t.end
         }
     }
-    let _ = draw_plain(mut v, st, cw, text, start, pos, end, col)
+    draw_plain(mut v, st, cw, text, start, pos, end)
 }
 
 /// Draws the words in `a..z` that no token covers, one run per word.
-priv fn draw_plain(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, line_start: u64, a: u64, z: u64, col: u64) -> u64 {
-    let c = col
+priv fn draw_plain(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, line_start: u64, a: u64, z: u64) {
     let i = a
     while i < z {
         while i < z && text.byte(i) == ' ' { i += 1 }
         let j = i
         while j < z && text.byte(j) != ' ' { j += 1 }
-        if j > i { c = draw_run(mut v, st, cw, text, line_start, i, j, c, kind_color(.Text)) }
+        if j > i { draw_run(mut v, st, cw, text, line_start, i, j, kind_color(.Text)) }
         i = j
     }
-    c
 }
 
-priv fn draw_run(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, line_start: u64, a: u64, z: u64, col: u64, color: ui.Color) -> u64 {
+/// Each run sits in its own layer, offset from the line start by its column, the same way
+/// the caret and selection are placed. Laying runs out one after another would add each
+/// box's rounding to every run after it, and the text would drift from the caret.
+priv fn draw_run(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, line_start: u64, a: u64, z: u64, color: ui.Color) {
     let at = napkin.edit.scalars(text, line_start, a)
-    // Keys are columns within the line, so editing one line never re-keys another.
-    if at > col { v.spacer("g$at", .Fixed { pt: (at - col).to_f32() * cw }, .Fixed { pt: 1.0 }) }
     let s = v.style(ui.Style { font: st.font, color: .Some(color), animate: true })
     let run: str = ""
     run.push(text[a..z])
     let width = napkin.edit.scalars(text, a, z)
-    // A fixed width: `View.text` would shrink a run to share its row with the others.
-    v.text_box("r$at", run, .Fixed { pt: width.to_f32() * cw + 1.0 }, .Hug, s)
-    at + width
+    // Keys are columns within the line, so editing one line never re-keys another.
+    v.row("r$at", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        if at > 0 { v.spacer("g", .Fixed { pt: at.to_f32() * cw }, .Fixed { pt: 1.0 }) }
+        // A fixed width: `View.text` would shrink a run to share its row with the others.
+        v.text_box("t", run, .Fixed { pt: (width + 1).to_f32() * cw }, .Hug, s)
+    }
 }
 
 priv fn draw_selection(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start: u64, end: u64) {
-    if !a.buf.has_selection() { return }
+    if !a.buf.has_selection() || !(a.snap is .Off) { return }
     let s = a.buf.sel_start()
     let e = a.buf.sel_end()
     if e < start || s > end || (e == start && s < start) { return }
@@ -145,7 +143,7 @@ priv fn draw_selection(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start: 
 
 priv fn draw_caret(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start: u64, end: u64) {
     let c = a.buf.caret
-    if !a.focused || !a.caret_on || c < start || c > end { return }
+    if !a.focused || !a.caret_on || !(a.snap is .Off) || c < start || c > end { return }
     let col = napkin.edit.scalars(a.buf.text, start, c)
     v.row("c", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
         v.spacer("c0", .Fixed { pt: col.to_f32() * cw - 1.0 }, .Fixed { pt: 1.0 })

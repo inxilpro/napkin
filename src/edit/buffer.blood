@@ -151,13 +151,16 @@ pub fn Buffer.move_to(mut b: Buffer, to: u64, extend: bool) {
 }
 
 pub fn Buffer.left(mut b: Buffer, by: Step, extend: bool) {
-    let to = if b.has_selection() && !extend && by is .Char { b.sel_start() } else { b.step_back(b.caret, by) }
+    // Cmd-Left stays on its line; only deleting by line joins lines.
+    let to = if by is .Line { line_start(b.text, b.caret) }
+        else if b.has_selection() && !extend && by is .Char { b.sel_start() } else { b.step_back(b.caret, by) }
     b.move_to(to, extend)
     b.goal_col = NO_GOAL
 }
 
 pub fn Buffer.right(mut b: Buffer, by: Step, extend: bool) {
-    let to = if b.has_selection() && !extend && by is .Char { b.sel_end() } else { b.step_forward(b.caret, by) }
+    let to = if by is .Line { line_end(b.text, b.caret) }
+        else if b.has_selection() && !extend && by is .Char { b.sel_end() } else { b.step_forward(b.caret, by) }
     b.move_to(to, extend)
     b.goal_col = NO_GOAL
 }
