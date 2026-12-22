@@ -1,0 +1,22 @@
+namespace napkin
+
+/// Starts Sparkle (see `mac/updater_mac.m`). Returns 1 when the updater is running and 0 when the
+/// app runs outside a bundle that embeds Sparkle, such as a bare `blood build` binary.
+pub extern service Updater {
+    priv fn start() -> i32 = "napkin_updater_start"
+}
+
+@derive(Copy, Eq) pub enum Msg { Noop }
+
+@derive(Copy) pub struct State {}
+
+fn draw(_s: State, mut _v: ui.View<Msg>) {}
+
+fn on(mut _s: State, move _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+
+pub fn main() -> u8 {
+    provide { Updater, ui.WindowHost } {
+        Updater.start()
+        ui.app.run("Napkin", 900.0, 600.0, State {}, draw, on)
+    }
+}

@@ -1,0 +1,35 @@
+# CI: type-check the Blood source and build an ad hoc signed Napkin.app with Sparkle embedded.
+#
+# Runner image: Blood needs macOS 15+ on Apple silicon and Clang 16+, which `macos-26` provides.
+# The Blood compiler version comes from `toolchain` in package.blood; keep release.yml identical.
+# https://github.com/actions/runner-images#available-images
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    name: Check and build app (ad hoc signed)
+    runs-on: macos-26
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Blood
+        run: |
+          BLOOD_VERSION=$(sed -nE 's/^[[:space:]]*toolchain:[[:space:]]*"([^"]+)".*/\1/p' package.blood)
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Type-check
+        run: |
+          blood --version
+          blood check
+
+      - name: Build Napkin.app
+        run: scripts/build-app.sh --version 0.0.0
