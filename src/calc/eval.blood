@@ -46,7 +46,7 @@ pub enum Term {
 
 /// Why a line has no answer, shown dimmed where the answer would be.
 @derive(Copy, Eq)
-pub enum Why { Ambiguous, Compare, NoDate, Vague, BadDate, NoLine, Unanswered, NoZone, NoClip }
+pub enum Why { Ambiguous, Compare, NoDate, Vague, BadDate, NoLine, Unanswered, NoZone, NoClip, NoBranch }
 
 pub fn why_text(w: Why) -> str {
     match w {
@@ -59,6 +59,7 @@ pub fn why_text(w: Why) -> str {
         .Unanswered => "that line has no answer"
         .NoZone => "time zone unknown"
         .NoClip => "no number on the clipboard"
+        .NoBranch => "no such value of that line"
     }
 }
 
@@ -83,9 +84,39 @@ pub struct Scope {
     pub lines: Vec<Option<Value>> = []
     /// Lowercased names of variables whose values came from `now`.
     pub live: Vec<str> = []
+    /// The lists defined so far (`attendees = [200, 250, 300]`), each a set of values that
+    /// the lines below are calculated for, one at a time.
+    pub axes: Vec<Axis> = []
+    /// Variables with one value per combination of lists, by lowercased name.
+    pub multi: Map<str, Multi>
+    /// Each line above that has one answer per combination, for `line 4` and `line 4b`.
+    pub line_multi: Vec<Option<Multi>> = []
+    /// The previous line's answers, when it had one per combination.
+    pub prev_multi: Option<Multi> = .None
 }
 
-pub fn Scope.new() -> Scope { Scope { vars: Map.new() } }
+/// A list a variable was set to: its name as written, and each value with how it reads.
+pub struct Axis {
+    pub name: str
+    pub values: Vec<Value>
+    pub labels: Vec<str>
+}
+
+/// Answers that depend on some lists: one per combination of their values, the first
+/// list in `axes` changing slowest. An answer may be missing.
+pub struct Multi {
+    pub axes: Vec<u64>
+    pub values: Vec<Option<Value>>
+}
+
+/// The answer for the combination that picks value `pick[a]` of each list `a`.
+pub fn Multi.at(m: Multi, scope: Scope, pick: Vec<u64>) -> Option<Value> {
+    let flat: u64 = 0
+    for a in m.axes { flat = flat * scope.axes[a].values.len() + pick[a] }
+    m.values[flat]
+}
+
+pub fn Scope.new() -> Scope { Scope { vars: Map.new(), multi: Map.new() } }
 
 /// Turns tokens into terms, and records on each `Word` token what it turned out to be, so
 /// the editor colors a word the way it was read. Unknown words are dropped: they are
@@ -155,8 +186,20 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
                     toks[i].kind = .Reference
                     toks[i + 1].kind = .Reference
                     let n = toks[i + 1].num
-                    let x: Option<Value> = if n >= 1.0 && n == std.f64.floor(n) && n <= scope.lines.len().to_f64() { scope.lines[n.to_u64() - 1] } else { .None }
-                    let above = n >= 1.0 && n <= scope.lines.len().to_f64()
+                    let above = n >= 1.0 && n == std.f64.floor(n) && n <= scope.lines.len().to_f64()
+                    let x: Option<Value> = if above { scope.lines[n.to_u64() - 1] } else { .None }
+                    // `line 4b` is the second of line 4's answers, one per value of a list.
+                    let num = toks[i + 1]
+                    let digits_end = digits_end(line, num.start, num.end)
+                    if digits_end < num.end {
+                        let k = branch_index(line, digits_end, num.end)
+                        let m: Option<Multi> = if above { scope.line_multi.get_cloned(n.to_u64() - 1) ?? Option.None } else { Option.None }
+                        let has = match m { .Some(mm) => k < mm.values.len(), .None => false }
+                        let y: Option<Value> = if has && m is .Some(mm) { mm.values[k] } else { .None }
+                        terms.push(if y is .Some(z) { Term.Val(z) } else { Term.Unsupported(if !above { .NoLine } else if has { .Unanswered } else { .NoBranch }) })
+                        i += 2
+                        continue
+                    }
                     terms.push(if x is .Some(y) { Term.Val(y) } else { Term.Unsupported(if above { .Unanswered } else { .NoLine }) })
                     i += 2
                     continue
@@ -277,7 +320,7 @@ priv fn clipboard_value(v: Vocab, scope: Scope) -> Option<Value> {
     if j == i { return .None }
     let line: str = ""
     line.push(text[i..j])
-    let sub = Scope { vars: Map.new(), now: scope.now, today: scope.today, utc_offset: scope.utc_offset, zone_offsets: scope.zone_offsets.clone() }
+    let sub = Scope { vars: Map.new(), multi: Map.new(), now: scope.now, today: scope.today, utc_offset: scope.utc_offset, zone_offsets: scope.zone_offsets.clone() }
     calculate_line(v, mut sub, line).value
 }
 
@@ -377,6 +420,12 @@ priv fn total(v: Vocab, block: Vec<Value>, average: bool) -> Value {
         }
     }
     if average && count > 0.0 { sum.with_n(sum.n / count) } else { sum }
+}
+
+priv fn digits_end(line: str, a: u64, z: u64) -> u64 {
+    let i = a
+    while i < z && line.byte(i) >= '0' && line.byte(i) <= '9' { i += 1 }
+    i
 }
 
 priv fn only_spaces(line: str, a: u64, b: u64) -> bool {

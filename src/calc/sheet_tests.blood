@@ -9,6 +9,16 @@ priv fn answers(text: str) -> str {
     for i in 0..rs.len() {
         if i > 0 { out.push(" | ") }
         out.push(rs[i].answer)
+        // A line that reads a list shows each of its answers (or why it has none).
+        if !rs[i].branches.is_empty() {
+            out.push("[")
+            for k in 0..rs[i].branches.len() {
+                if k > 0 { out.push(", ") }
+                let b = rs[i].branches[k]
+                out.push(if b.answer.is_empty() { b.note } else { b.answer })
+            }
+            out.push("]")
+        }
     }
     out
 }
@@ -403,4 +413,12 @@ test "clipboard reads the copied text's answer" {
     assert clip("x", "x = 8\nclipboard") == "no number on the clipboard"
     assert clip("clipboard + 1", "clipboard") == "no number on the clipboard"
     assert clip("", "clipboard + 1") == "no number on the clipboard"
+}
+
+test "lists calculate each line once per value" {
+    let event = "attendees = [200, 250, 300]\nvenue = $4000\ncatering = $38 × attendees\nfood = $2000 + catering\nline 4b + $500\nfood where attendees = 300\nx = catering where attendees = 200\nx + 1"
+    assert answers(event) == "3 values | $4,000.00 | [$7,600.00, $9,500.00, $11,400.00] | [$9,600.00, $11,500.00, $13,400.00] | $12,000.00 | $13,400.00 | $7,600.00 | $7,601.00"
+    // Two lists combine, the first changing slowest; `prev` and `line N` follow the values.
+    assert answers("a = [1, 2]\nb = [10...30 by 10]\na * b\nprev + 1\nline 3 - 1") == "2 values | 3 values | [10, 20, 30, 20, 40, 60] | [11, 21, 31, 21, 41, 61] | [9, 19, 29, 19, 39, 59]"
+    assert answers("big = [$4,000, $5,500]\nbig / 2\nline 2c\nbig where big = 7") == "2 values | [$2,000.00, $2,750.00] |  | "
 }

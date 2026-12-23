@@ -25,6 +25,8 @@ pub struct App {
     /// The line a hovered reference (`line 3`) points at, which the view highlights, or
     /// `NONE`.
     pub hover_line: u64 = NONE
+    /// The answer of `hover_line` a hovered `line 4b` points at, or `NONE` for the line.
+    pub hover_branch: u64 = NONE
     /// Where the pointer last was over the editor, and whether it is still there.
     pub pointer_x: f32 = 0.0
     pub pointer_y: f32 = 0.0
@@ -49,11 +51,17 @@ pub struct App {
     /// The line whose answer is being pressed or dragged, or `NONE`. Releasing it on the
     /// answer copies it; dropping it on text inserts a reference (`line 3`).
     pub dragging: u64 = NONE
+    /// Which of the line's answers is being dragged, when it has one per list value, or
+    /// `NONE`.
+    pub drag_branch: u64 = NONE
+    /// Ids of lines whose answers for each list value are folded away.
+    pub collapsed: Vec<u64> = []
     /// Where a dragged answer would drop (a byte offset), once the pointer has left the
     /// answer column.
     pub drop_at: u64 = NONE
     /// The id of the line whose answer was just copied, which reads `Copied` for a moment.
     pub copied: u64 = NONE
+    pub copied_branch: u64 = NONE
     pub saved_rev: u64 = 0
     pub path: str = ""
 }
@@ -184,6 +192,8 @@ pub fn App.gutter(a: App) -> f32 {
         digits += 1
         continue(k / 10)
     }
+    // Answer rows are numbered with a letter (`4b`).
+    for r in a.results { if !r.branches.is_empty() { digits += 1; break } }
     std.num.max(digits, 2).to_f32() * a.cw + GUTTER_GAP
 }
 
@@ -210,37 +220,63 @@ pub fn App.rows(a: App, line: u64) -> Vec<u64> {
     napkin.edit.wrap(a.buf.text, s, napkin.edit.line_end(a.buf.text, s), a.text_cols(a.cw), INDENT)
 }
 
+/// The rows under line `line` that show its answers for each list value: none when it
+/// has one answer, or its drawer is folded.
+pub fn App.subrows(a: App, line: u64) -> u64 {
+    let .Some(r) = a.results.get_view(line) else { return 0 }
+    if r.branches.is_empty() || line >= a.buf.line_ids.len() || a.collapsed.contains(a.buf.line_ids[line]) { return 0 }
+    r.branches.len()
+}
+
+/// Rows line `line` takes: its wrapped text, then its answer rows.
+pub fn App.height(a: App, line: u64) -> u64 { a.rows(line).len() + a.subrows(line) }
+
+/// The line under a point, and which of its answer rows the point is on (`NONE` when it
+/// is on the line's text).
+priv fn App.row_at(a: App, y: f32) -> (u64, u64) {
+    let left = (std.f32.max(y - TOP, 0.0) / LINE_H).to_u64()
+    let n = a.buf.line_count()
+    loop (line: u64 = a.top, left: u64 = left) {
+        let text = a.rows(line).len()
+        let h = text + a.subrows(line)
+        if left < h || line + 1 >= n { break (line, if left >= text && left < h { left - text } else { NONE }) }
+        continue(line + 1, left - h)
+    }
+}
+
 /// The text offset under a point in the window, between characters (for the caret).
 priv fn App.hit(a: App, x: f32, y: f32) -> u64 { a.hit_col(x, y, 0.5) }
 
 /// The line that the reference (`line 3`) under a point refers to, or `NONE`.
-priv fn App.ref_at(a: App, x: f32, y: f32) -> u64 {
+priv fn App.ref_at(a: App, x: f32, y: f32) -> (u64, u64) {
     // Only the text area: not the gutter, the answers, or the padding around them.
-    if y < TOP || x < a.text_left() - INSET || x >= a.answer_left() - GAP { return NONE }
+    if y < TOP || x < a.text_left() - INSET || x >= a.answer_left() - GAP { return (NONE, NONE) }
     let t = a.buf.text
     let n = a.buf.line_count()
     // The row under the pointer. Past the last line there is no text, so no reference.
     let left = ((y - TOP) / LINE_H).to_u64()
     let line = a.top
     let rows = a.rows(line)
-    while left >= rows.len() {
-        left -= rows.len()
+    while left >= rows.len() + a.subrows(line) {
+        left -= rows.len() + a.subrows(line)
         line += 1
-        if line >= n { return NONE }
+        if line >= n { return (NONE, NONE) }
         rows = a.rows(line)
     }
+    // An answer row under a line holds no text.
+    if left >= rows.len() { return (NONE, NONE) }
     // The column under the pointer, which must hold a character of that row: the indent
     // of a continuation row and the space past a row's end are not text.
     let fx = (x - a.text_left()) / a.cw
-    if fx < 0.0 { return NONE }
+    if fx < 0.0 { return (NONE, NONE) }
     let col = fx.to_u64()
     let lead = if left > 0 { INDENT } else { 0 }
     let end = napkin.edit.line_end(t, rows[0])
     let row_end = if left + 1 < rows.len() { rows[left + 1] } else { end }
-    if col < lead || col >= lead + napkin.edit.scalars(t, rows[left], row_end) { return NONE }
+    if col < lead || col >= lead + napkin.edit.scalars(t, rows[left], row_end) { return (NONE, NONE) }
     let at = napkin.edit.offset_in_row(t, rows, end, INDENT, left, col)
     let start = rows[0]
-    let .Some(r) = a.results.get_view(line) else { return NONE }
+    let .Some(r) = a.results.get_view(line) else { return (NONE, NONE) }
     // A reference is two tokens, `line` and its number; the space between them is part of
     // it, so the highlight does not flicker off between the two.
     for i in 1..r.tokens.len() {
@@ -248,22 +284,25 @@ priv fn App.ref_at(a: App, x: f32, y: f32) -> u64 {
         let num = r.tokens[i]
         if !(word.kind is .Reference) || !(num.kind is .Reference) { continue }
         if at < start + word.start || at >= start + num.end { continue }
+        // `line 4b` points at one of line 4's answers.
         let k: u64 = 0
-        for p in start + num.start..start + num.end {
-            let c = t.byte(p)
-            if c < '0' || c > '9' || k > 1_000_000 { return NONE }
-            k = k * 10 + (c - '0').to_u64()
+        let p = start + num.start
+        while p < start + num.end && t.byte(p) >= '0' && t.byte(p) <= '9' {
+            if k > 1_000_000 { return (NONE, NONE) }
+            k = k * 10 + (t.byte(p) - '0').to_u64()
+            p += 1
         }
-        return if k >= 1 && k <= n { k - 1 } else { NONE }
+        let branch = if p < start + num.end { napkin.calc.branch_index(t, p, start + num.end) } else { NONE }
+        return if k >= 1 && k <= n { (k - 1, branch) } else { (NONE, NONE) }
     }
-    NONE
+    (NONE, NONE)
 }
 
 /// The line to highlight for the reference under the pointer, given everything that can
 /// move text under a still pointer (typing, scrolling, resizing) or make hover meaningless
 /// (pressing, dragging, a picture being taken).
-priv fn App.hover_ref(a: App) -> u64 {
-    if !a.pointer_in || a.pressing || a.resizing || a.dragging != NONE || !(a.snap is .Off) { return NONE }
+priv fn App.hover_ref(a: App) -> (u64, u64) {
+    if !a.pointer_in || a.pressing || a.resizing || a.dragging != NONE || !(a.snap is .Off) { return (NONE, NONE) }
     a.ref_at(a.pointer_x, a.pointer_y)
 }
 
@@ -275,11 +314,13 @@ priv fn App.hit_col(a: App, x: f32, y: f32, bias: f32) -> u64 {
     let n = a.buf.line_count()
     loop (line: u64 = a.top, left: u64 = left) {
         let rows = a.rows(line)
-        if left < rows.len() || line + 1 >= n {
+        let h = rows.len() + a.subrows(line)
+        // A point on a line's answer rows lands on its last row of text.
+        if left < h || line + 1 >= n {
             let end = napkin.edit.line_end(a.buf.text, rows[0])
             break napkin.edit.offset_in_row(a.buf.text, rows, end, INDENT, std.num.min(left, rows.len() - 1), col)
         }
-        continue(line + 1, left - rows.len())
+        continue(line + 1, left - h)
     }
 }
 
@@ -316,9 +357,9 @@ pub fn App.reveal_caret(mut a: App) {
         return
     }
     let used = napkin.edit.row_of(a.rows(line), a.buf.caret) + 1
-    for k in a.top..line { used += a.rows(k).len() }
+    for k in a.top..line { used += a.height(k) }
     while used > a.visible && a.top < line {
-        used -= a.rows(a.top).len()
+        used -= a.height(a.top)
         a.top += 1
     }
 }
@@ -329,7 +370,7 @@ pub fn App.max_top(a: App) -> u64 {
     let total: u64 = 0
     let t = n
     while t > 0 {
-        let k = a.rows(t - 1).len()
+        let k = a.height(t - 1)
         if total + k > a.visible { break }
         total += k
         t -= 1
@@ -360,7 +401,9 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
     }
     handle(mut a, move msg, mut cmds)
     // After every message, since text can move under a pointer that has not moved.
-    a.hover_line = a.hover_ref()
+    let (line, branch) = a.hover_ref()
+    a.hover_line = line
+    a.hover_branch = branch
 }
 
 priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native, std.sys.Fs, std.sys.Clock } {
@@ -422,8 +465,30 @@ priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native
             let line = napkin.edit.line_of(a.buf.text, at)
             // A press on an answer picks it up: release to copy, or drag it onto a line.
             let on_answer = x >= a.answer_left() && clicks == 1 && !extend
+            let (row_line, branch) = a.row_at(y)
+            if on_answer && branch != NONE {
+                if a.results[row_line].branches[branch].answer.is_empty() { return }
+                a.dragging = row_line
+                a.drag_branch = branch
+                a.drop_at = NONE
+                return
+            }
+            // A press beside a line with an answer per list value folds or unfolds them.
+            if on_answer && a.results.get_view(line) is .Some(r) && !r.branches.is_empty() {
+                let id = a.buf.line_ids[line]
+                if a.collapsed.contains(id) {
+                    let keep: Vec<u64> = []
+                    for c in a.collapsed { if c != id { keep.push(c) } }
+                    a.collapsed = keep
+                } else {
+                    a.collapsed.push(id)
+                }
+                if a.top > a.max_top() { a.top = a.max_top() }
+                return
+            }
             if on_answer && a.results.get_view(line) is .Some(r) && !r.answer.is_empty() {
                 a.dragging = line
+                a.drag_branch = NONE
                 a.drop_at = NONE
                 return
             }
@@ -450,16 +515,19 @@ priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native
             }
             if a.dragging == NONE { return }
             let from = a.dragging
+            let branch = a.drag_branch
             a.dragging = NONE
+            a.drag_branch = NONE
             let at = a.drop_at
             a.drop_at = NONE
             if at == NONE || napkin.edit.line_of(a.buf.text, at) == from {
-                copy(a.results[from].answer.clone())
+                copy(if branch == NONE { a.results[from].answer.clone() } else { a.results[from].branches[branch].answer.clone() })
                 a.copied = a.buf.line_ids[from]
+                a.copied_branch = branch
                 cmds.after(std.time.millis(1200), .Uncopied)
                 return
             }
-            a.drop_reference(from, at)
+            a.drop_reference(from, branch, at)
         }
         .Drag { x, y, cw } => {
             a.cw = cw
@@ -517,19 +585,20 @@ priv fn App.carry_down(mut a: App, text: str) -> bool {
     let line = napkin.edit.line_of(a.buf.text, c)
     if line == 0 { return false }
     let .Some(above) = a.results.get_view(line - 1) else { return false }
-    if above.answer.is_empty() { return false }
+    if above.answer.is_empty() && above.branches.is_empty() { return false }
     a.buf.insert("line $line $text ")
     true
 }
 
 /// Inserts a reference to line `from`'s answer at offset `at`, with spaces around it where
 /// it would touch other text.
-priv fn App.drop_reference(mut a: App, from: u64, at: u64) {
+priv fn App.drop_reference(mut a: App, from: u64, branch: u64, at: u64) {
     let t = a.buf.text
     let s: str = ""
     if at > 0 && t.byte(at - 1) != ' ' && t.byte(at - 1) != '\n' { s.push(" ") }
     s.push("line ")
     std.text.push_u64(mut s, from + 1)
+    if branch != NONE { s.push(napkin.calc.branch_letters(branch)) }
     if at < t.len() && t.byte(at) != ' ' && t.byte(at) != '\n' { s.push(" ") }
     a.buf.move_to(at, false)
     a.buf.insert(s)
@@ -600,7 +669,7 @@ pub fn App.filled_rows(a: App) -> u64 {
     let rows: u64 = 0
     let line = a.top
     while line < a.buf.line_count() && used < a.visible {
-        used += a.rows(line).len()
+        used += a.height(line)
         if a.results.get_view(line) is .Some(r) && !(r.kind is .Blank) { rows = used }
         line += 1
     }

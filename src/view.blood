@@ -55,6 +55,7 @@ priv struct Styles {
     held_bg: ui.StyleId
     divider: ui.StyleId
     divider_hot: ui.StyleId
+    branch: ui.StyleId
 }
 
 pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
@@ -88,6 +89,9 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         // The divider between text and answers brightens under the pointer and while dragged.
         divider: v.style(ui.Style { bg: .Some(rgb(0x262930)), animate: true })
         divider_hot: v.style(ui.Style { bg: .Some(rgb(0x5C6370)), animate: true })
+        // The list values an answer row was calculated for, which fade in as the drawer
+        // opens.
+        branch: v.style(ui.Style { font, color: .Some(rgb(0x5C6370)), fade_enter: true, fade_exit: true })
     }
     let bg = v.style(ui.Style { bg: .Some(rgb(0x1B1D22)) })
     let cols = a.text_cols(cw)
@@ -103,7 +107,7 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
                 let end = napkin.edit.line_end(text, at)
                 let rows = napkin.edit.wrap(text, at, end, cols, INDENT)
                 draw_line(a, mut v, st, cw, answer_w, line, at, end, rows)
-                continue(line + 1, end + 1, used + rows.len())
+                continue(line + 1, end + 1, used + rows.len() + a.subrows(line))
             }
         }
         if a.snap is .Off { draw_divider(a, mut v, st) }
@@ -116,9 +120,10 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
 /// its answer animates with the line.
 priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, answer_w: f32, line: u64, start: u64, end: u64, rows: Vec<u64>) {
     let id = a.buf.line_ids[line]
-    let h = rows.len().to_f32() * LINE_H
+    let subs = a.subrows(line)
+    let h = (rows.len() + subs).to_f32() * LINE_H
     v.row("l$id", ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
-        draw_number(a, mut v, st, line)
+        draw_number(a, mut v, st, line, rows.len(), subs)
         v.row("t", ui.Box { w: .Fill, h: .Fill, gap: GAP }) { mut v =>
             v.stack("x", ui.Box { w: .Fill, h: .Fill, style: st.line }) { mut v =>
                 draw_selection(a, mut v, st, cw, start, end, rows)
@@ -126,13 +131,14 @@ priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, answer_w: f3
                 draw_suggestion(a, mut v, st, cw, start, end, rows)
                 draw_caret(a, mut v, st, cw, start, end, rows)
                 draw_drop(a, mut v, st, cw, line, start, end, rows)
+                draw_branch_labels(a, mut v, st, cw, line, rows.len(), subs)
             }
             v.col("a", ui.Box { w: .Fixed { pt: answer_w }, h: .Fill }) { mut v =>
                 v.row("a0", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center, justify: .End }) { mut v =>
-                    if a.copied == id && (a.snap is .Off) {
+                    if a.copied == id && a.copied_branch == NONE && (a.snap is .Off) {
                         v.text("cp$id", "Copied", st.answer_quiet)
                     } else if a.results.get_view(line) is .Some(r) && !r.answer.is_empty() {
-                        if a.dragging == line && (a.snap is .Off) {
+                        if a.dragging == line && a.drag_branch == NONE && (a.snap is .Off) {
                             // A pressed answer lifts into a pill, ready to drag onto another line.
                             v.row("h$id", ui.Box { w: .Hug, h: .Fixed { pt: LINE_H - 6.0 }, align: .Center, style: st.held_bg, pad: ui.Insets { left: 6.0, right: 6.0 } }) { mut v =>
                                 v.text("v$id", r.answer, st.held)
@@ -140,10 +146,70 @@ priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, answer_w: f3
                         } else {
                             v.text("v$id", r.answer, if r.assigned { st.answer_quiet } else { st.answer })
                         }
+                    } else if a.results.get_view(line) is .Some(r) && !r.branches.is_empty() {
+                        // A folded drawer shows the range of its answers; a click unfolds it.
+                        v.text("f$id", fold_label(r, subs == 0), st.answer_quiet)
                     } else if a.results.get_view(line) is .Some(r) && !r.note.is_empty() {
                         v.text("n$id", r.note, if a.snap is .Off { st.note } else { st.note_hidden })
                     }
                 }
+                if subs > 0 && a.results.get_view(line) is .Some(r) {
+                    if rows.len() > 1 { v.spacer("w", .Fixed { pt: 1.0 }, .Fixed { pt: (rows.len() - 1).to_f32() * LINE_H }) }
+                    for k in 0..subs {
+                        let b = r.branches[k]
+                        v.row("b$k", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center, justify: .End }) { mut v =>
+                            if a.copied == id && a.copied_branch == k && (a.snap is .Off) {
+                                v.text("cp", "Copied", st.answer_quiet)
+                            } else if a.dragging == line && a.drag_branch == k && (a.snap is .Off) {
+                                v.row("h", ui.Box { w: .Hug, h: .Fixed { pt: LINE_H - 6.0 }, align: .Center, style: st.held_bg, pad: ui.Insets { left: 6.0, right: 6.0 } }) { mut v =>
+                                    v.text("v", b.answer, st.held)
+                                }
+                            } else if !b.answer.is_empty() {
+                                v.text("v", b.answer, if r.assigned { st.answer_quiet } else { st.answer })
+                            } else if !b.note.is_empty() {
+                                v.text("n", b.note, if a.snap is .Off { st.note } else { st.note_hidden })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What a line with an answer per list value shows beside its text: a fold marker while
+/// its drawer is open, and the range of its answers (`$7,600.00 … $11,400.00`) once folded.
+priv fn fold_label(r: napkin.calc.LineResult, folded: bool) -> str {
+    let s: str = ""
+    if !folded {
+        s.push("▾")
+        return s
+    }
+    let first: str = ""
+    let last: str = ""
+    for b in r.branches {
+        if b.answer.is_empty() { continue }
+        if first.is_empty() { first.push(b.answer) }
+        last = b.answer.clone()
+    }
+    if first.is_empty() { s.push("${r.branches.len()} rows") }
+    else if first == last { s.push(first) }
+    else { s.push("$first … $last") }
+    s.push(" ▸")
+    s
+}
+
+/// Under a line with an answer per list value, each row's list values
+/// (`attendees = 250`), indented like a continuation row.
+priv fn draw_branch_labels(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64, text_rows: u64, subs: u64) {
+    if subs == 0 { return }
+    let .Some(r) = a.results.get_view(line) else { return }
+    v.col("bl", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: text_rows.to_f32() * LINE_H })
+        for k in 0..subs {
+            v.row("b$k", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center }) { mut v =>
+                v.spacer("g", .Fixed { pt: x_of(INDENT, cw) }, .Fixed { pt: 1.0 })
+                v.text("t", r.branches[k].label, st.branch)
             }
         }
     }
@@ -165,22 +231,29 @@ priv fn draw_hover(a: App, mut v: ui.View<Msg>, st: Styles, cols: u64) {
     let text = a.buf.text
     let above: u64 = 0
     let at = napkin.edit.nth_line_start(text, a.top)
-    for _ in a.top..target {
+    for line in a.top..target {
         let end = napkin.edit.line_end(text, at)
-        above += napkin.edit.wrap(text, at, end, cols, INDENT).len()
+        above += napkin.edit.wrap(text, at, end, cols, INDENT).len() + a.subrows(line)
         at = end + 1
         if above > a.visible { return }
     }
     let rows = napkin.edit.wrap(text, at, napkin.edit.line_end(text, at), cols, INDENT).len()
+    let subs = a.subrows(target)
+    // `line 4b` lights only that answer's row, while the drawer is open.
+    let one = a.hover_branch != NONE && a.hover_branch < subs
+    let y = if one { above + rows + a.hover_branch } else { above }
+    let h = if one { 1 } else { rows + subs }
     let id = a.buf.line_ids[target]
+    let key: str = "h$id"
+    if one { key.push(napkin.calc.branch_letters(a.hover_branch)) }
     v.col("hover", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: TOP + above.to_f32() * LINE_H })
-        v.rect("h$id", ui.Box { w: .Fill, h: .Fixed { pt: rows.to_f32() * LINE_H }, style: st.row_hot })
+        v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: TOP + y.to_f32() * LINE_H })
+        v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: h.to_f32() * LINE_H }, style: st.row_hot })
     }
 }
 
 /// The line's number, right-aligned in the gutter beside its first row.
-priv fn draw_number(a: App, mut v: ui.View<Msg>, st: Styles, line: u64) {
+priv fn draw_number(a: App, mut v: ui.View<Msg>, st: Styles, line: u64, text_rows: u64, subs: u64) {
     // A picture stops at the last line with text, so the empty lines below get no number.
     if !(a.snap is .Off) && line > last_filled(a) { return }
     let caret = a.focused && (a.snap is .Off) && napkin.edit.line_of(a.buf.text, a.buf.caret) == line
@@ -191,6 +264,15 @@ priv fn draw_number(a: App, mut v: ui.View<Msg>, st: Styles, line: u64) {
     v.col("n", ui.Box { w: .Fixed { pt: a.gutter() }, h: .Fill }) { mut v =>
         v.row("n0", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center, justify: .End, pad: ui.Insets { right: GUTTER_GAP - INSET } }) { mut v =>
             v.text("k", label, if caret { st.number_caret } else { st.number })
+        }
+        // Answer rows are numbered `4a`, `4b`, ..., which is how `line 4b` refers to them.
+        if subs > 0 {
+            if text_rows > 1 { v.spacer("w", .Fixed { pt: 1.0 }, .Fixed { pt: (text_rows - 1).to_f32() * LINE_H }) }
+            for k in 0..subs {
+                v.row("b$k", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center, justify: .End, pad: ui.Insets { right: GUTTER_GAP - INSET } }) { mut v =>
+                    v.text("k", "${label}${napkin.calc.branch_letters(k)}", st.number)
+                }
+            }
         }
     }
 }
@@ -307,6 +389,7 @@ priv fn draw_drop(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64, s
     let (r, col) = cell(a.buf.text, rows, at)
     let label: str = "line "
     std.text.push_u64(mut label, a.dragging + 1)
+    if a.drag_branch != NONE { label.push(napkin.calc.branch_letters(a.drag_branch)) }
     v.col("drop", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if r > 0 { v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: r.to_f32() * LINE_H }) }
         v.row("c", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center }) { mut v =>

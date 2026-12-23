@@ -378,8 +378,13 @@ priv fn ref_at(text: str, i: u64) -> (u64, u64) {
     while j < n && text.byte(j) == ' ' { j += 1 }
     let d = j
     while j < n && text.byte(j) >= '0' && text.byte(j) <= '9' { j += 1 }
-    if j == d || (j < n && is_ref_byte(text.byte(j))) { return (0, 0) }
-    (d, j)
+    let digits_end = j
+    // `line 4b` names one of line 4's answers; only the number changes.
+    let letters = j
+    while letters < n && letters - j < 2 && text.byte(letters) >= 'a' && text.byte(letters) <= 'z' { letters += 1 }
+    if letters > j && (letters >= n || !is_ref_byte(text.byte(letters))) { j = letters }
+    if digits_end == d || (j < n && is_ref_byte(text.byte(j))) { return (0, 0) }
+    (d, digits_end)
 }
 
 

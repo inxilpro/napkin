@@ -17,7 +17,22 @@ pub struct LineResult {
     pub note: str = ""
     /// The answer reads the clock (`now`), so it goes stale as time passes.
     pub live: bool = false
+    /// A line that reads a list has no single answer: it has one per combination of the
+    /// lists' values, shown as rows under it (`line 4a`, `line 4b`, ...).
+    pub branches: Vec<Branch> = []
 }
+
+/// One of a line's answers: the list values it was calculated for (`attendees = 250`)
+/// and its answer, or why it has none.
+pub struct Branch {
+    pub label: str
+    pub value: Option<Value> = .None
+    pub answer: str = ""
+    pub note: str = ""
+}
+
+/// The most answers one line shows. A line whose lists combine into more has none.
+pub const MAX_BRANCHES: u64 = 100
 
 /// Evaluates every line of `text` from the top, the way the answer column shows it. `now`
 /// is the local time in seconds since 1970-01-01 00:00 local (negative when unknown), for
@@ -49,12 +64,401 @@ pub fn calculate_here(v: Vocab, text: str, here: Here) -> Vec<LineResult> {
         scope.today = std.f64.floor(now / 86400.0)
     }
     let lines = text.split("\n")
-    for line in lines {
-        let r = calculate_line(v, mut scope, line)
-        scope.lines.push(r.value)
-        out.push(r)
-    }
+    for line in lines { out.push(calculate_any(v, mut scope, line)) }
     out
+}
+
+/// Evaluates one line of a sheet and records its answer for the lines below.
+///
+/// A list (`attendees = [200, 250, 300]` or `[1...5]`) gives a variable several values.
+/// A line that reads it, directly or through variables and lines that did, is calculated
+/// once per value (per combination, for several lists) and answers in `branches`.
+/// `where attendees = 250` at the end of a line picks one value instead.
+pub fn calculate_any(v: Vocab, mut scope: Scope, line: str) -> LineResult {
+    if define_list(v, mut scope, line) is .Some(r) { return r }
+    let toks = lex(line)
+    let w = where_at(line, toks)
+    let body_end = if w < toks.len() { toks[w].start } else { line.len() }
+    let body: str = ""
+    body.push(line[0..body_end])
+    let lower = ascii_lower(body)
+    // What the line reads that has several values.
+    let names: Vec<str> = []
+    let refs: Vec<u64> = []
+    let used: Vec<bool> = []
+    for _ in scope.axes { used.push(false) }
+    for k in scope.multi.keys_view() {
+        if !mentions(lower, k) { continue }
+        names.push(k.clone())
+        if scope.multi.get_view(k) is .Some(m) { for a in m.axes { used[a] = true } }
+    }
+    for i in 1..toks.len() {
+        let t = toks[i]
+        if toks[i].end > body_end || !(t.kind is .Number) || !(toks[i - 1].kind is .Word) { continue }
+        if lower_at(line, toks[i - 1].start, toks[i - 1].end) != "line" || t.num < 1.0 || t.num > scope.lines.len().to_f64() { continue }
+        if line[t.start..t.end].len() != std.text.show(t.num.to_u64()).len() { continue }
+        let at = t.num.to_u64() - 1
+        if scope.line_multi[at] is .Some(m) {
+            refs.push(at)
+            for a in m.axes { used[a] = true }
+        }
+    }
+    let reads_prev = scope.prev_multi is .Some(_) && (mentions(lower, "prev") || mentions(lower, "previous") || mentions(lower, "ans") || mentions(lower, "answer"))
+    if reads_prev && scope.prev_multi is .Some(m) { for a in m.axes { used[a] = true } }
+    if names.is_empty() && refs.is_empty() && !reads_prev { return plain_line(v, mut scope, line) }
+
+    let pick: Vec<u64> = []
+    for _ in scope.axes { pick.push(NONE_BRANCH) }
+    if w < toks.len() {
+        let why = pin(v, scope, line, toks, w, mut pick)
+        if !why.is_empty() {
+            let r = LineResult { kind: .Normal, tokens: toks, note: why }
+            record(mut scope, r.value)
+            return r
+        }
+    }
+    let free: Vec<u64> = []
+    let count: u64 = 1
+    for a in 0..used.len() {
+        if !used[a] || pick[a] != NONE_BRANCH { continue }
+        free.push(a)
+        count *= scope.axes[a].values.len()
+    }
+    // Every list it reads is pinned: one answer, like any other line.
+    if free.is_empty() {
+        let r = pinned_line(v, mut scope, body, names, refs, reads_prev, pick)
+        r.tokens = with_where(r.tokens, line, toks, w)
+        record(mut scope, r.value)
+        return r
+    }
+    if count > MAX_BRANCHES {
+        let r = LineResult { kind: .Normal, tokens: toks, note: "more than $MAX_BRANCHES combinations" }
+        record(mut scope, r.value)
+        return r
+    }
+    let branches: Vec<Branch> = []
+    let values: Vec<Option<Value>> = []
+    let first: Option<LineResult> = .None
+    let live = false
+    for c in 0..count {
+        // Combination `c`, the first free list changing slowest.
+        let rest = c
+        let j = free.len()
+        while j > 0 {
+            j -= 1
+            let a = free[j]
+            let n = scope.axes[a].values.len()
+            pick[a] = rest % n
+            rest = rest / n
+        }
+        let r = branch_line(v, scope, body, names, refs, reads_prev, pick)
+        let label: str = ""
+        for a in free {
+            if !label.is_empty() { label.push(", ") }
+            label.push(scope.axes[a].name)
+            label.push(" = ")
+            label.push(scope.axes[a].labels[pick[a]])
+        }
+        if r.live { live = true }
+        branches.push(Branch { label, value: r.value, answer: r.answer.clone(), note: r.note.clone() })
+        values.push(r.value)
+        if first is .None { first = .Some(r) }
+    }
+    let .Some(f) = first else { return plain_line(v, mut scope, line) }
+    let multi = Multi { axes: free, values }
+    let r = LineResult { kind: .Normal, tokens: with_where(f.tokens, line, toks, w), assigned: f.assigned, name: f.name.clone(), live, branches }
+    if r.assigned {
+        let key = ascii_lower(r.name)
+        let _ = scope.vars.remove(key)
+        if live { scope.live.push(key.clone()) }
+        scope.multi.insert(key, multi.clone())
+    }
+    scope.lines.push(.None)
+    scope.line_multi.push(.Some(multi.clone()))
+    scope.prev_multi = .Some(multi)
+    scope.prev = .None
+    r
+}
+
+/// A line that reads no list.
+priv fn plain_line(v: Vocab, mut scope: Scope, line: str) -> LineResult {
+    let r = calculate_line(v, mut scope, line)
+    if r.assigned { let _ = scope.multi.remove(ascii_lower(r.name)) }
+    record(mut scope, r.value)
+    r
+}
+
+/// Records a line's single answer (or none) for `line N` and `prev`.
+priv fn record(mut scope: Scope, value: Option<Value>) {
+    scope.lines.push(value)
+    scope.line_multi.push(.None)
+    if value is .Some(_) { scope.prev_multi = .None }
+}
+
+/// `body` calculated for the list values in `pick`, on a copy of `scope`, so nothing it
+/// assigns leaks out.
+priv fn branch_line(v: Vocab, scope: Scope, body: str, names: Vec<str>, refs: Vec<u64>, reads_prev: bool, pick: Vec<u64>) -> LineResult {
+    let s = scope.clone()
+    let missing = pin_values(mut s, scope, names, refs, reads_prev, pick)
+    let r = calculate_line(v, mut s, body)
+    if missing && r.value is .Some(_) {
+        r.value = .None
+        r.answer = ""
+        r.note = "a value it reads has no answer"
+    }
+    r
+}
+
+/// `body` calculated in `scope` for the list values in `pick`, which name a value of
+/// every list it reads, so it has one answer like any other line.
+priv fn pinned_line(v: Vocab, mut scope: Scope, body: str, names: Vec<str>, refs: Vec<u64>, reads_prev: bool, pick: Vec<u64>) -> LineResult {
+    let base = scope.clone()
+    let missing = pin_values(mut scope, base, names, refs, reads_prev, pick)
+    let r = calculate_line(v, mut scope, body)
+    let key = ascii_lower(r.name)
+    for name in names { if !(r.assigned && key == name) { let _ = scope.vars.remove(name) } }
+    for i in refs { scope.lines[i] = .None }
+    if r.assigned { let _ = scope.multi.remove(key) }
+    if missing && r.value is .Some(_) {
+        r.value = .None
+        r.answer = ""
+        r.note = "a value it reads has no answer"
+    }
+    r
+}
+
+/// Puts the values `pick` chooses into `s`: each list variable and line `body` reads,
+/// and `prev`. True when one of them has no answer.
+priv fn pin_values(mut s: Scope, scope: Scope, names: Vec<str>, refs: Vec<u64>, reads_prev: bool, pick: Vec<u64>) -> bool {
+    let missing = false
+    for name in names {
+        let .Some(m) = scope.multi.get_view(name) else { continue }
+        if m.at(scope, pick) is .Some(x) { s.vars.insert(name.clone(), x) } else { missing = true }
+    }
+    for i in refs {
+        if scope.line_multi[i] is .Some(m) { s.lines[i] = m.at(scope, pick) }
+    }
+    if reads_prev && scope.prev_multi is .Some(m) { s.prev = m.at(scope, pick) }
+    missing
+}
+
+/// The token index of `where` when the line ends `where <list> = <value>`, else past the
+/// last token.
+priv fn where_at(line: str, toks: Vec<Token>) -> u64 {
+    for i in 1..toks.len() {
+        if !(toks[i].kind is .Word) || lower_at(line, toks[i].start, toks[i].end) != "where" { continue }
+        let j = i + 1
+        while j < toks.len() && toks[j].kind is .Word { j += 1 }
+        if j > i + 1 && j < toks.len() && toks[j].kind is .Assign { return i }
+    }
+    toks.len()
+}
+
+/// Reads `where <list> = <value>` at token `w` into `pick`, or says why it can't.
+priv fn pin(v: Vocab, scope: Scope, line: str, toks: Vec<Token>, w: u64, mut pick: Vec<u64>) -> str {
+    let eq = w + 1
+    while !(toks[eq].kind is .Assign) { eq += 1 }
+    let name = lower_at(line, toks[w + 1].start, toks[eq - 1].end)
+    let axis = NONE_BRANCH
+    for a in 0..scope.axes.len() { if ascii_lower(scope.axes[a].name) == name { axis = a } }
+    if axis == NONE_BRANCH { return "no list named $name" }
+    let text: str = ""
+    text.push(line[toks[eq].end..])
+    let s = scope.clone()
+    let .Some(x) = calculate_line(v, mut s, text).value else { return "where needs a value" }
+    let label = v.format(x)
+    let ax = scope.axes[axis]
+    for k in 0..ax.values.len() {
+        let y = ax.values[k]
+        if ax.labels[k] == label || (y.unit == x.unit && (y.n - x.n).abs() < 0.000000001) {
+            pick[axis] = k
+            return ""
+        }
+    }
+    "$name has no $label"
+}
+
+/// The tokens of the part before `where`, then the `where` clause colored as a keyword,
+/// the list's name and its value.
+priv fn with_where(move body: Vec<Token>, line: str, toks: Vec<Token>, w: u64) -> Vec<Token> {
+    if w >= toks.len() { return body }
+    let out = body
+    let named = true
+    for j in w..toks.len() {
+        let t = toks[j]
+        if j == w { t.kind = .Keyword }
+        else if t.kind is .Assign { named = false }
+        else if named { t.kind = .Variable }
+        out.push(t)
+    }
+    let _ = line
+    out
+}
+
+/// Whether `lower` has the words `name`, not inside a longer word.
+priv fn mentions(lower: str, name: str) -> bool {
+    let from: u64 = 0
+    while from < lower.len() {
+        let at = lower.find_from(name, from) ?? lower.len()
+        if at >= lower.len() { return false }
+        let end = at + name.len()
+        let before = at == 0 || !is_name_byte(lower.byte(at - 1))
+        let after = end >= lower.len() || !is_name_byte(lower.byte(end))
+        if before && after { return true }
+        from = at + 1
+    }
+    false
+}
+
+/// `name = [a, b, c]` or `name = [a...b]`: a list, which the lines below are calculated
+/// for one value at a time. Answers `none` when the line is not a list.
+priv fn define_list(v: Vocab, mut scope: Scope, line: str) -> Option<LineResult> {
+    let toks = lex(line)
+    let assign = assignment(toks)
+    if assign == 0 { return .None }
+    let rest = line[toks[assign].end..].trim()
+    if rest.len() < 2 || !rest.starts_with("[") || !rest.ends_with("]") { return .None }
+    let inner: str = ""
+    inner.push(rest[1..rest.len() - 1])
+    let name: str = ""
+    name.push(line[toks[0].start..toks[assign - 1].end])
+    let key = ascii_lower(name)
+    let r = LineResult { kind: .Normal, tokens: toks }
+    for i in 0..assign { r.tokens[i].kind = .Variable }
+    for i in assign + 1..r.tokens.len() {
+        let t = r.tokens[i]
+        let word = lower_at(line, t.start, t.end)
+        if t.kind is .Word && (word == "to" || word == "by") { r.tokens[i].kind = .Keyword }
+        else if t.kind is .Word { r.tokens[i].kind = .Unit }
+    }
+    let (values, labels) = list_values(v, scope, inner)
+    let _ = scope.vars.remove(key)
+    let _ = scope.multi.remove(key)
+    if values.is_empty() {
+        r.note = if values.len() == 0 && labels.len() > 0 { labels[0].clone() } else { "an empty list" }
+        record(mut scope, .None)
+        return .Some(r)
+    }
+    let id = scope.axes.len()
+    let vals: Vec<Option<Value>> = []
+    for x in values { vals.push(.Some(x)) }
+    let n = values.len()
+    scope.axes.push(Axis { name: name.clone(), values, labels })
+    let multi = Multi { axes: [id], values: vals }
+    scope.multi.insert(key, multi.clone())
+    scope.lines.push(.None)
+    scope.line_multi.push(.Some(multi.clone()))
+    scope.prev_multi = .Some(multi)
+    r.assigned = true
+    r.name = name
+    r.answer = "$n values"
+    .Some(r)
+}
+
+/// The values of a list's inside (`200, 250, 300`, `1...5`, `$10 to $50 by $10`) and how
+/// each reads. No values and one label is why the list has none.
+priv fn list_values(v: Vocab, scope: Scope, inner: str) -> (Vec<Value>, Vec<str>) {
+    let values: Vec<Value> = []
+    let labels: Vec<str> = []
+    let (sep, len) = range_sep(inner)
+    if len > 0 {
+        let a_text: str = ""
+        a_text.push(inner[0..sep])
+        let tail: str = ""
+        tail.push(inner[sep + len..])
+        let lower_tail = ascii_lower(tail)
+        let by = lower_tail.find(" by ") ?? tail.len()
+        let b_text: str = ""
+        b_text.push(tail[0..by])
+        let c_text: str = ""
+        if by < tail.len() { c_text.push(tail[by + 4..]) }
+        let .Some(a) = element(v, scope, a_text) else { return bad("a range needs a start") }
+        let .Some(b0) = element(v, scope, b_text) else { return bad("a range needs an end") }
+        let .Some(b) = v.convert(b0, a.unit) else { return bad("a range's ends need the same unit") }
+        let step = if c_text.is_empty() { 1.0 } else {
+            let .Some(c) = element(v, scope, c_text) else { return bad("by needs a step") }
+            let .Some(cc) = v.convert(c, a.unit) else { return bad("a step needs the range's unit") }
+            cc.n.abs()
+        }
+        if step <= 0.0 { return bad("a step must be more than 0") }
+        let dir = if b.n >= a.n { 1.0 } else { -1.0 }
+        let k: f64 = 0.0
+        loop {
+            let n = a.n + dir * k * step
+            if (dir > 0.0 && n > b.n + step * 0.000001) || (dir < 0.0 && n < b.n - step * 0.000001) { break }
+            if values.len() >= MAX_BRANCHES { return bad("more than $MAX_BRANCHES values") }
+            let x = a.with_n(n)
+            values.push(x)
+            labels.push(v.format(x))
+            k += 1.0
+        }
+        return (values, labels)
+    }
+    for item in split_items(inner) {
+        let .Some(x) = element(v, scope, item) else { return bad("can't read $item") }
+        if values.len() >= MAX_BRANCHES { return bad("more than $MAX_BRANCHES values") }
+        values.push(x)
+        labels.push(v.format(x))
+    }
+    (values, labels)
+}
+
+priv fn bad(why: str) -> (Vec<Value>, Vec<str>) { ([], [why.clone()]) }
+
+/// Where a range's `...`, `…`, `..` or ` to ` is in `inner`, and how long it is.
+priv fn range_sep(inner: str) -> (u64, u64) {
+    for sep in ["…", "...", "..", " to "] {
+        let at = ascii_lower(inner).find(sep) ?? inner.len()
+        if at < inner.len() { return (at, sep.len()) }
+    }
+    (0, 0)
+}
+
+/// A list's items. With `, ` or `;` between items, a comma without a space groups
+/// thousands (`[$4,000, $5,000]`); otherwise each comma separates, except one that groups
+/// thousands (`1,000`).
+priv fn split_items(inner: str) -> Vec<str> {
+    let spaced = inner.contains(", ") || inner.contains(";")
+    let out: Vec<str> = []
+    let cur: str = ""
+    let n = inner.len()
+    for i in 0..n {
+        let c = inner.byte(i)
+        let split = c == ';' || (c == ',' && if spaced { i + 1 < n && inner.byte(i + 1) == ' ' } else { !groups(inner, i) })
+        if split {
+            let item = cur.trim()
+            if !item.is_empty() { out.push(item) }
+            cur = ""
+        } else {
+            cur.push(inner[i..i + 1])
+        }
+    }
+    let item = cur.trim()
+    if !item.is_empty() { out.push(item) }
+    out
+}
+
+/// The comma at `i` sits between a digit and exactly three digits: `1,000`.
+priv fn groups(s: str, i: u64) -> bool {
+    let n = s.len()
+    if i == 0 || !is_digit_byte(s.byte(i - 1)) { return false }
+    for k in 1..4 { if i + k >= n || !is_digit_byte(s.byte(i + k)) { return false } }
+    i + 4 >= n || !is_digit_byte(s.byte(i + 4))
+}
+
+priv fn is_digit_byte(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// `line[a..b]` lowercased.
+priv fn lower_at(line: str, a: u64, b: u64) -> str {
+    let s: str = ""
+    s.push(line[a..b])
+    ascii_lower(s)
+}
+
+/// One item of a list, calculated on its own against the sheet so far.
+priv fn element(v: Vocab, scope: Scope, text: str) -> Option<Value> {
+    let s = scope.clone()
+    calculate_line(v, mut s, text.trim()).value
 }
 
 /// Evaluates one line against `scope` and updates it: variables, `prev`, and the block of
