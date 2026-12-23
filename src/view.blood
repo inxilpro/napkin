@@ -215,14 +215,9 @@ priv fn draw_tokens(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64,
                 }
                 draw_run(mut v, st, st.pill, cw, text, start, end, rows, ta, tz, .None, "")
             } else {
-                // `*` read as multiplication shows as `×` and `/` as `÷`; the text keeps
-                // the ASCII. A `/` before a unit is a rate (`$25/hour`, `km/h`), so it stays.
-                let one = t.kind is .Op && tz - ta == 1
-                let times = one && text.byte(ta) == '*'
-                let per = i + 1 < r.tokens.len() && r.tokens[i + 1].kind is .Unit
-                let divide = one && text.byte(ta) == '/' && !per
-                let glyph = if times { "×" } else if divide { "÷" } else { "" }
-                draw_run(mut v, st, st.pill, cw, text, start, end, rows, ta, tz, .Some(kind_color(t.kind)), glyph)
+                // `*` read as multiplication shows as `×`; the text keeps the `*`.
+                let times = t.kind is .Op && tz - ta == 1 && text.byte(ta) == '*'
+                draw_run(mut v, st, st.pill, cw, text, start, end, rows, ta, tz, .Some(kind_color(t.kind)), if times { "×" } else { "" })
             }
             pos = tz
         }

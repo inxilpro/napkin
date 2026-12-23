@@ -215,6 +215,10 @@ jobs:
           "$RUNNER_TEMP/notarize.sh" "$RUNNER_TEMP/artifacts/$ASSET_BASENAME-$VERSION.dmg"
           xcrun stapler staple "$RUNNER_TEMP/artifacts/$ASSET_BASENAME-$VERSION.dmg"
 
+          # The same DMG without a version, so the README can link to
+          # releases/latest/download/Napkin.dmg.
+          cp "$RUNNER_TEMP/artifacts/$ASSET_BASENAME-$VERSION.dmg" "$RUNNER_TEMP/artifacts/$APP_NAME.dmg"
+
           shasum -a 256 "$RUNNER_TEMP/artifacts/"*
 
       - name: Generate and sign appcast
@@ -246,6 +250,7 @@ jobs:
             --title "$APP_NAME $VERSION" \
             --generate-notes \
             "$RUNNER_TEMP/artifacts/$ASSET_BASENAME-$VERSION.dmg" \
+            "$RUNNER_TEMP/artifacts/$APP_NAME.dmg" \
             "$RUNNER_TEMP/artifacts/$ASSET_BASENAME-$VERSION.zip" \
             "$RUNNER_TEMP/artifacts/appcast.xml"
 

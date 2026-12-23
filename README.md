@@ -1,8 +1,12 @@
 # Napkin
 
+**[Download the latest release](https://github.com/inxilpro/napkin/releases/latest/download/Napkin.dmg)** for macOS 15 or later. Napkin updates itself after that.
+
 A notepad calculator for macOS, in the spirit of [Soulver](https://soulver.app) and
 [Numi](https://numi.app), written in [Blood](https://blood-lang.org). Type math in plain words on
 the left; answers appear on the right as you type.
+
+![A Napkin sheet with time zones, rates, unit conversion, Unix timestamps, variables and line references](Documentation/screenshot.png)
 
 ```text
 # Trip budget
