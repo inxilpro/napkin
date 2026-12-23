@@ -63,6 +63,10 @@ flights + hotel + food           $2,222.80
 Typing the first three letters of a variable defined above shows the rest of its name;
 Tab or Right accepts it.
 
+Long lines wrap at word boundaries, and their continuation rows are indented slightly. Drag
+the divider between the text and the answers to resize the answer column; Napkin remembers the
+width.
+
 Click an answer to copy it, or drag it onto another line to insert a reference to it
 (`line 3`), drawn as a pill. References follow their lines when lines are added or removed
 above them. Typing `+`, `*`, `/` or `^` at the start of an empty line under an answer brings

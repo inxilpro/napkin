@@ -24,6 +24,17 @@ int64_t napkin_zone_offset(const uint8_t *name, size_t len) {
     }
 }
 
+// ---- Pointer ------------------------------------------------------------------------------
+
+/// Shows the left-right resize pointer over the answer divider (1), or the arrow (0).
+int32_t napkin_set_cursor(int32_t kind) {
+    @autoreleasepool {
+        if (kind == 1) [NSCursor.resizeLeftRightCursor set];
+        else [NSCursor.arrowCursor set];
+        return 1;
+    }
+}
+
 // ---- Pasteboard ---------------------------------------------------------------------------
 
 static NSData *pasteboard_utf8(void) {

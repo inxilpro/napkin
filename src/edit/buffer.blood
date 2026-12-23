@@ -298,13 +298,13 @@ pub fn scalars(text: str, a: u64, z: u64) -> u64 {
 
 priv fn is_continuation(c: u8) -> bool { c >= 0x80 && c < 0xC0 }
 
-priv fn prev_boundary(text: str, from: u64) -> u64 {
+pub fn prev_boundary(text: str, from: u64) -> u64 {
     let i = from - 1
     while i > 0 && is_continuation(text.byte(i)) { i -= 1 }
     i
 }
 
-priv fn next_boundary(text: str, from: u64) -> u64 {
+pub fn next_boundary(text: str, from: u64) -> u64 {
     let i = from + 1
     while i < text.len() && is_continuation(text.byte(i)) { i += 1 }
     i

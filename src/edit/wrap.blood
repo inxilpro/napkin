@@ -1,0 +1,67 @@
+namespace napkin.edit
+
+// Soft wrapping. A line of text shows as one or more rows; rows after the first are indented
+// by `indent` columns. Rows are described by the byte offset each one starts at, so drawing,
+// clicks and Up/Down all agree on where a row begins.
+
+/// Where each row of the line `start..end` begins, wrapping at `cols` columns. A row breaks
+/// after the last space that fits; a word longer than a row breaks where the row is full.
+/// Spaces may hang past the edge, so a break never starts a row with a space.
+pub fn wrap(text: str, start: u64, end: u64, cols: u64, indent: u64) -> Vec<u64> {
+    let rows: Vec<u64> = [start]
+    let row_start = start
+    let width: u64 = 0
+    // The offset after the last space in this row, or `start` when there is none.
+    let brk = start
+    let i = start
+    while i < end {
+        let c = text.byte(i)
+        let cap = if rows.len() == 1 { cols } else { cols - indent }
+        if c == ' ' {
+            width += 1
+            i += 1
+            brk = i
+            continue
+        }
+        if width + 1 > cap {
+            let next = if brk > row_start { brk } else { i }
+            rows.push(next)
+            row_start = next
+            brk = next
+            width = scalars(text, next, i)
+            continue
+        }
+        width += 1
+        i = next_boundary(text, i)
+    }
+    rows
+}
+
+/// The row of `rows` that offset `at` is on. A row's start belongs to that row, so the caret
+/// at a break shows at the start of the next row.
+pub fn row_of(rows: Vec<u64>, at: u64) -> u64 {
+    let r: u64 = 0
+    for k in 1..rows.len() { if rows[k] <= at { r = k } }
+    r
+}
+
+/// The column `at` shows at, counting the continuation indent.
+pub fn visual_col(text: str, rows: Vec<u64>, indent: u64, at: u64) -> u64 {
+    let r = row_of(rows, at)
+    (if r > 0 { indent } else { 0 }) + scalars(text, rows[r], at)
+}
+
+/// The offset at visual column `col` of row `r` (counting the indent), clamped to the row.
+/// Past the end of a row that wraps, it stays before the break so the caret stays on the row.
+pub fn offset_in_row(text: str, rows: Vec<u64>, line_end: u64, indent: u64, r: u64, col: u64) -> u64 {
+    let lead = if r > 0 { indent } else { 0 }
+    let want = if col > lead { col - lead } else { 0 }
+    let stop = if r + 1 < rows.len() { prev_boundary(text, rows[r + 1]) } else { line_end }
+    let i = rows[r]
+    let c: u64 = 0
+    while i < stop && c < want {
+        i = next_boundary(text, i)
+        c += 1
+    }
+    i
+}

@@ -107,3 +107,34 @@ test "references follow their lines when lines are added or removed above" {
     b.undo()
     assert b.text == "5\n10\n20\nline 2 + line 3"
 }
+
+test "lines wrap after the last space that fits, and long words break" {
+    // 10 columns, continuation rows indented by 2 (so they hold 8).
+    let t = "one two three four"
+    assert wrap(t, 0, t.len(), 10, 2) == [0, 8, 14]
+    // `abcdefghijkl` has no space, so it breaks where the row is full.
+    let w = "abcdefghijklmnop"
+    assert wrap(w, 0, w.len(), 10, 2) == [0, 10]
+    assert wrap("short", 0, 5, 10, 2) == [0]
+    // A line of exactly ten columns does not wrap; spaces may hang past the edge.
+    assert wrap("abcde fghi   ", 0, 13, 10, 2) == [0]
+    // A row of a later line starts at that line's offset.
+    let two = "x\none two three"
+    assert wrap(two, 2, two.len(), 8, 2) == [2, 10]
+}
+
+test "rows map to columns and back, counting the indent" {
+    let t = "one two three four"
+    let rows = wrap(t, 0, t.len(), 10, 2)
+    assert row_of(rows, 7) == 0
+    // The break belongs to the next row.
+    assert row_of(rows, 8) == 1
+    assert visual_col(t, rows, 2, 8) == 2
+    assert visual_col(t, rows, 2, 10) == 4
+    assert offset_in_row(t, rows, t.len(), 2, 1, 4) == 10
+    // Clicking in the indent lands at the row's start.
+    assert offset_in_row(t, rows, t.len(), 2, 1, 0) == 8
+    // Past the end of a wrapped row, the caret stays before the break.
+    assert offset_in_row(t, rows, t.len(), 2, 0, 30) == 7
+    assert offset_in_row(t, rows, t.len(), 2, 2, 30) == t.len()
+}
