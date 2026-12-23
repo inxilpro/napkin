@@ -12,8 +12,12 @@ pub struct App {
     /// pasteboard's change count when it was last read.
     pub watch_clip: bool = false
     pub clip_count: i64 = -1
-    /// First line shown; the view draws only the lines that fit.
+    /// First line shown, and how many of its rows (wrapped text, then answer rows) are
+    /// scrolled above the window; the view draws only the rows that fit.
     pub top: u64 = 0
+    pub top_row: u64 = 0
+    /// The last message scrolled, so the frame draws without fading answers in.
+    pub scrolled: bool = false
     /// Rows that fit in the window, from the last window size. A wrapped line takes several.
     pub visible: u64 = 20
     /// The width of the answer column, which dragging the divider changes. `answer_width`
@@ -64,6 +68,16 @@ pub struct App {
     /// The id of the line whose answer was just copied, which reads `Copied` for a moment.
     pub copied: u64 = NONE
     pub copied_branch: u64 = NONE
+    /// A short confirmation shown at the top right (`Copied picture`), or empty.
+    pub toast: str = ""
+    /// The buffer revision right after an operator brought the line above down, so
+    /// Backspace can turn `line 3 * ` back into `*`.
+    pub carried: u64 = NONE
+    pub carried_op: str = ""
+    /// The pointer shape last set: 0 arrow, 1 resize, 2 I-beam, 3 pointing hand.
+    pub cursor: i32 = 0
+    /// The caret blink restarts from "on" after each keystroke: the timer is keyed by this.
+    pub blink_epoch: u64 = 0
     pub saved_rev: u64 = 0
     pub path: str = ""
     /// US CPI by month, for `$100 in 1990`: shipped in the app, and refreshed into a cache
@@ -95,6 +109,10 @@ pub enum Msg {
     Leave
     /// The `Copied` note has shown long enough.
     Uncopied
+    /// The toast has shown long enough.
+    Untoast
+    /// The pointer is held past the top or bottom while selecting: scroll one more row.
+    AutoScroll
     Release
     Wheel { dy: f32 }
     Blink
@@ -122,7 +140,6 @@ priv const WELCOME: str = """
     # Variables and totals
     rent = $1,450
     utilities = $180
-    rent + utilities
     sum
 
     // Comments, labels: and "quoted text" are ignored.
@@ -135,9 +152,21 @@ pub fn App.load() -> App needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native 
     let text = std.sys.Fs.read_text(path) ?? WELCOME
     let app = App { vocab: napkin.calc.Vocab.standard(), buf: napkin.edit.Buffer.new(text), path }
     app.saved_rev = app.buf.rev
-    let width = std.sys.Fs.read_text(layout_path(app.path)) ?? ""
-    let w = std.num.parse_u64(width.trim()) ?? 0
-    if w > 0 { app.answer_w = w.to_f32() }
+    // Layout.txt: the answer column's width, then `folded` and the numbers of lines whose
+    // answer drawers are folded.
+    let layout = std.sys.Fs.read_text(layout_path(app.path)) ?? ""
+    for line in layout.split("\n") {
+        let l = line.trim()
+        if l.starts_with("folded") {
+            for word in l.split(" ") {
+                let k = std.num.parse_u64(word) ?? 0
+                if k >= 1 && k <= app.buf.line_ids.len() { app.collapsed.push(app.buf.line_ids[k - 1]) }
+            }
+        } else if !l.is_empty() {
+            let w = std.num.parse_u64(l) ?? 0
+            if w > 0 { app.answer_w = w.to_f32() }
+        }
+    }
     app.load_cpi()
     app.recalculate()
     app.refresh_cpi()
@@ -273,7 +302,19 @@ priv const MIN_TEXT_W: f32 = 160.0
 /// The answer column's width, fitted to the window.
 pub fn App.answer_width(a: App) -> f32 {
     let most = a.win_w - 2.0 * PAD - GAP - a.gutter() - MIN_TEXT_W
-    std.f32.max(MIN_ANSWER_W, std.f32.min(a.answer_w, most))
+    // Never narrower than the widest answer: a calculator doesn't hide digits.
+    let widest = (a.widest_answer() + 1).to_f32() * a.cw
+    std.f32.max(std.f32.max(MIN_ANSWER_W, std.f32.min(widest, most)), std.f32.min(a.answer_w, most))
+}
+
+/// The most characters any answer takes, counting answers in drawers.
+priv fn App.widest_answer(a: App) -> u64 {
+    let w: u64 = 0
+    for r in a.results {
+        w = std.num.max(w, napkin.edit.scalars(r.answer, 0, r.answer.len()))
+        for b in r.branches { w = std.num.max(w, napkin.edit.scalars(b.answer, 0, b.answer.len())) }
+    }
+    w
 }
 
 /// The width of the line number gutter: room for the numbers (at least two digits) and
@@ -287,7 +328,9 @@ pub fn App.gutter(a: App) -> f32 {
         continue(k / 10)
     }
     // Answer rows are numbered with a letter (`4b`).
-    for r in a.results { if !r.branches.is_empty() { digits += 1; break } }
+    let most: u64 = 0
+    for r in a.results { most = std.num.max(most, r.branches.len()) }
+    if most > 0 { digits += napkin.calc.branch_letters(most - 1).len() }
     std.num.max(digits, 2).to_f32() * a.cw + GUTTER_GAP
 }
 
@@ -328,7 +371,7 @@ pub fn App.height(a: App, line: u64) -> u64 { a.rows(line).len() + a.subrows(lin
 /// The line under a point, and which of its answer rows the point is on (`NONE` when it
 /// is on the line's text).
 priv fn App.row_at(a: App, y: f32) -> (u64, u64) {
-    let left = (std.f32.max(y - TOP, 0.0) / LINE_H).to_u64()
+    let left = (std.f32.max(y - TOP, 0.0) / LINE_H).to_u64() + a.top_row
     let n = a.buf.line_count()
     loop (line: u64 = a.top, left: u64 = left) {
         let text = a.rows(line).len()
@@ -348,7 +391,7 @@ priv fn App.ref_at(a: App, x: f32, y: f32) -> (u64, u64, u64) {
     let t = a.buf.text
     let n = a.buf.line_count()
     // The row under the pointer. Past the last line there is no text, so no reference.
-    let left = ((y - TOP) / LINE_H).to_u64()
+    let left = ((y - TOP) / LINE_H).to_u64() + a.top_row
     let line = a.top
     let rows = a.rows(line)
     while left >= rows.len() + a.subrows(line) {
@@ -403,7 +446,7 @@ priv fn App.hover_ref(a: App) -> (u64, u64, u64) {
 /// The text offset at a point; `bias` 0.5 rounds to the nearest gap between characters,
 /// 0 picks the character under the point.
 priv fn App.hit_col(a: App, x: f32, y: f32, bias: f32) -> u64 {
-    let left = (std.f32.max(y - TOP, 0.0) / LINE_H).to_u64()
+    let left = (std.f32.max(y - TOP, 0.0) / LINE_H).to_u64() + a.top_row
     let col = (std.f32.max(x - a.text_left(), 0.0) / a.cw + bias).to_u64()
     let n = a.buf.line_count()
     loop (line: u64 = a.top, left: u64 = left) {
@@ -445,38 +488,106 @@ priv fn App.vertical(mut a: App, dir: i64, extend: bool) {
 
 /// Scrolls so the caret's row is on screen.
 pub fn App.reveal_caret(mut a: App) {
-    let line = napkin.edit.line_of(a.buf.text, a.buf.caret)
-    if line < a.top {
+    let t = a.buf.text
+    let line = napkin.edit.line_of(t, a.buf.caret)
+    let crow = napkin.edit.row_of(a.rows(line), a.buf.caret)
+    if line < a.top || (line == a.top && crow < a.top_row) {
         a.top = line
+        a.top_row = crow
         return
     }
-    let used = napkin.edit.row_of(a.rows(line), a.buf.caret) + 1
-    for k in a.top..line { used += a.height(k) }
-    while used > a.visible && a.top < line {
-        used -= a.height(a.top)
-        a.top += 1
+    // Rows from the top of the first line shown down to the caret's, walking the text
+    // once and stopping as soon as they overflow.
+    let cols = a.text_cols(a.cw)
+    let used: u64 = crow + 1
+    let at = napkin.edit.nth_line_start(t, a.top)
+    for k in a.top..line {
+        let end = napkin.edit.line_end(t, at)
+        used += napkin.edit.wrap(t, at, end, cols, INDENT).len() + a.subrows(k)
+        at = end + 1
+        if used > a.visible + a.top_row { break }
     }
+    if used <= a.visible + a.top_row { return }
+    // Put the caret's row at the bottom: walk up from it until the window is full.
+    if crow + 1 >= a.visible {
+        a.top = line
+        a.top_row = crow + 1 - a.visible
+        return
+    }
+    let left = a.visible - (crow + 1)
+    let l = line
+    while l > 0 {
+        let h = a.height(l - 1)
+        if h >= left {
+            a.top = l - 1
+            a.top_row = h - left
+            return
+        }
+        left -= h
+        l -= 1
+    }
+    a.top = 0
+    a.top_row = 0
 }
 
-/// The last line scrolling can bring to the top: the one from which the rest just fits.
-pub fn App.max_top(a: App) -> u64 {
-    let n = a.buf.line_count()
+/// The furthest scrolling can go: the line and row from which the rest just fits.
+pub fn App.max_pos(a: App) -> (u64, u64) {
     let total: u64 = 0
-    let t = n
+    let t = a.buf.line_count()
     while t > 0 {
         let k = a.height(t - 1)
-        if total + k > a.visible { break }
+        if total + k > a.visible { return (t - 1, total + k - a.visible) }
         total += k
         t -= 1
     }
-    std.num.min(t, n - 1)
+    (0, 0)
+}
+
+/// Scrolls by `rows` rows (down when positive), one row of a line at a time, so a tall
+/// wrapped line or answer drawer scrolls through rather than jumping past.
+pub fn App.scroll_by(mut a: App, rows: i64) {
+    if rows > 0 {
+        let (ml, mr) = a.max_pos()
+        for _ in 0..rows.to_u64() {
+            if a.top > ml || (a.top == ml && a.top_row >= mr) { break }
+            if a.top_row + 1 < a.height(a.top) { a.top_row += 1 } else {
+                a.top += 1
+                a.top_row = 0
+            }
+        }
+    } else {
+        for _ in 0..(0 - rows).to_u64() {
+            if a.top_row > 0 { a.top_row -= 1 }
+            else if a.top > 0 {
+                a.top -= 1
+                a.top_row = a.height(a.top) - 1
+            } else { break }
+        }
+    }
+}
+
+/// Keeps the scroll position inside the sheet after it shrank or the window grew.
+pub fn App.clamp_scroll(mut a: App) {
+    let n = a.buf.line_count()
+    if a.top >= n {
+        a.top = n - 1
+        a.top_row = 0
+    }
+    let h = a.height(a.top)
+    if a.top_row >= h { a.top_row = h - 1 }
+    let (ml, mr) = a.max_pos()
+    if a.top > ml || (a.top == ml && a.top_row > mr) {
+        a.top = ml
+        a.top_row = mr
+    }
 }
 
 /// The window's declarations: one standard window, focus changes, and the caret blink.
 pub fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window(ui.app.MAIN, "Napkin", 760.0, 540.0)
     sh.on_change { info => .Window { info } }
-    if a.focused { sh.every("blink", std.time.millis(530), .Blink) }
+    // Keyed by the last keystroke, so the caret stays lit while typing.
+    if a.focused { sh.every("blink${a.blink_epoch}", std.time.millis(530), .Blink) }
     // Answers show minutes, so a quarter-minute refresh keeps `now` current.
     if a.live { sh.every("tick", std.time.seconds(15), .Tick) }
     // Copies in other apps send no event, so check twice a second while a line needs it.
@@ -517,14 +628,20 @@ priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native
     }
     let ids = a.buf.line_ids.clone()
     let rev = a.buf.rev
+    let caret = a.buf.caret
+    let anchor = a.buf.anchor
+    a.scrolled = false
     match move msg {
         .Window { info } => {
             if info.focused && !a.focused { cmds.focus(ui.key(EDITOR)) }
             a.focused = info.focused
+            let first = a.win_h <= 0.0
             a.win_h = info.h
             a.win_w = info.w
-            a.visible = std.num.max(1, ((info.h - TOP - PAD) / LINE_H).to_u64())
-            if a.top > a.max_top() { a.top = a.max_top() }
+            // The bottom padding may hold most of a row, so a row counts once its text fits.
+            a.visible = std.num.max(1, ((info.h - TOP - 8.0) / LINE_H).to_u64())
+            // The sheet opens with the caret at its end, in view.
+            if first { a.reveal_caret() } else { a.clamp_scroll() }
             return
         }
         .Blink => { a.caret_on = !a.caret_on; return }
@@ -546,15 +663,14 @@ priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native
         }
         .Wheel { dy } => {
             a.wheel += dy
-            let lines = (a.wheel / LINE_H).to_i64()
-            if lines == 0 { return }
-            a.wheel -= lines.to_f32() * LINE_H
-            if lines < 0 {
-                let up = (0 - lines).to_u64()
-                a.top = if up > a.top { 0 } else { a.top - up }
-            } else {
-                a.top = std.num.min(a.top + lines.to_u64(), a.max_top())
-            }
+            let rows = (a.wheel / LINE_H).to_i64()
+            if rows == 0 { return }
+            a.wheel -= rows.to_f32() * LINE_H
+            let before = (a.top, a.top_row)
+            a.scroll_by(rows)
+            a.scrolled = (a.top, a.top_row) != before
+            // A drag-selection follows the pointer to the text now under it.
+            if a.pressing { a.buf.move_to(a.hit(a.pointer_x, a.pointer_y), true) }
             return
         }
         .Press { x, y, clicks, extend, cw } => {
@@ -566,6 +682,8 @@ priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native
             let at = a.hit(x, y)
             let line = napkin.edit.line_of(a.buf.text, at)
             // A press on an answer picks it up: release to copy, or drag it onto a line.
+            // A second click of a double-click on an answer is still a click on it.
+            if x >= a.answer_left() && clicks >= 2 { return }
             let on_answer = x >= a.answer_left() && clicks == 1 && !extend
             let (row_line, branch) = a.row_at(y)
             if on_answer && branch != NONE {
@@ -585,7 +703,8 @@ priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native
                 } else {
                     a.collapsed.push(id)
                 }
-                if a.top > a.max_top() { a.top = a.max_top() }
+                a.save_layout()
+                a.clamp_scroll()
                 return
             }
             if on_answer && a.results.get_view(line) is .Some(r) && !r.answer.is_empty() {
@@ -601,9 +720,13 @@ priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native
             a.pressing = true
         }
         .Uncopied => { a.copied = NONE; return }
+        .Untoast => { a.toast = ""; return }
         .Leave => {
-            if a.over_divider {
-                a.over_divider = false
+            a.over_divider = false
+            // Released outside the window, a dragged answer drops nowhere.
+            a.drop_at = NONE
+            if a.cursor != 0 {
+                a.cursor = 0
                 let _ = Native.set_cursor(0)
             }
             return
@@ -636,37 +759,65 @@ priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native
             if a.resizing {
                 let most = a.win_w - 2.0 * PAD - GAP - a.gutter() - MIN_TEXT_W
                 a.answer_w = std.f32.max(MIN_ANSWER_W, std.f32.min(a.win_w - PAD - x - GAP / 2.0, most))
-                if a.top > a.max_top() { a.top = a.max_top() }
+                a.clamp_scroll()
                 return
             }
             let over = a.near_divider(x, y)
-            if over != a.over_divider {
-                a.over_divider = over
-                let _ = Native.set_cursor(if over { 1 } else { 0 })
-            }
+            a.over_divider = over
             if a.dragging != NONE {
                 // Back over the answers, a release copies instead of dropping.
-                a.drop_at = if x >= a.answer_left() { NONE } else { a.hit(x, y) }
+                a.drop_at = a.drop_target(a.dragging, x, y)
                 return
+            }
+            // The pointer shows what a click does: an I-beam over text, a hand over an answer.
+            let (row_line, branch) = a.row_at(y)
+            let on_answer = x >= a.answer_left() && y >= TOP && a.results.get_view(row_line) is .Some(r)
+                && (if branch != NONE { !r.branches[branch].answer.is_empty() } else { !r.answer.is_empty() || !r.branches.is_empty() })
+            let want: i32 = if over { 1 } else if on_answer { 3 } else if x >= a.text_left() - INSET && x < a.answer_left() - GAP && y >= TOP { 2 } else { 0 }
+            if want != a.cursor {
+                a.cursor = want
+                let _ = Native.set_cursor(want)
             }
             if !a.pressing { return }
             a.buf.move_to(a.hit(x, y), true)
+            a.autoscroll(mut cmds)
+        }
+        .AutoScroll => {
+            if !a.pressing { return }
+            a.autoscroll(mut cmds)
+            a.buf.move_to(a.hit(a.pointer_x, a.pointer_y), true)
         }
         .Text { text } => {
             if !a.carry_down(text) { a.buf.insert(text) }
         }
         .Key { key, mods, cw } => {
             a.cw = cw
-            let plain = !mods.shift && !mods.cmd && !mods.opt
+            let plain = !mods.shift && !mods.cmd && !mods.opt && !mods.ctrl
             if !a.suggest.is_empty() && plain && (key is .Tab || key is .Right) {
                 a.buf.insert(a.suggest.clone())
+            } else if plain && key is .Backspace && a.carried == a.buf.rev {
+                // Backspace right after `*` brought the line above down types a plain `*`.
+                a.buf.undo()
+                a.buf.insert(a.carried_op.clone())
+            } else if key is .Escape && a.dragging != NONE {
+                a.dragging = NONE
+                a.drag_branch = NONE
+                a.drop_at = NONE
             } else {
-                a.key(key, mods)
+                a.key(key, mods, mut cmds)
             }
         }
     }
-    a.caret_on = true
-    a.reveal_caret()
+    // Only moving the caret or editing brings the caret into view; Cmd-C, a click on an
+    // answer or a modifier key leave the view where it is.
+    let moved = a.buf.rev != rev || a.buf.caret != caret || a.buf.anchor != anchor
+    if moved {
+        a.caret_on = true
+        a.blink_epoch += 1
+        let before = (a.top, a.top_row)
+        if !a.pressing { a.reveal_caret() }
+        a.scrolled = (a.top, a.top_row) != before
+    }
     if a.buf.rev != rev && !undoing { a.buf.renumber_refs(ids) }
     if a.buf.rev != a.calc_rev {
         a.recalculate()
@@ -689,7 +840,55 @@ priv fn App.carry_down(mut a: App, text: str) -> bool {
     let .Some(above) = a.results.get_view(line - 1) else { return false }
     if above.answer.is_empty() && above.branches.is_empty() { return false }
     a.buf.insert("line $line $text ")
+    a.carried = a.buf.rev
+    a.carried_op = text.clone()
     true
+}
+
+/// While a drag-selection holds the pointer above or below the text, scrolls a row and
+/// asks to come back, so the selection keeps growing without moving the mouse.
+priv fn App.autoscroll(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    let bottom = TOP + a.visible.to_f32() * LINE_H
+    let dir: i64 = if a.pointer_y < TOP { -1 } else if a.pointer_y > bottom { 1 } else { 0 }
+    if dir == 0 { return }
+    let before = (a.top, a.top_row)
+    a.scroll_by(dir)
+    a.scrolled = (a.top, a.top_row) != before
+    if a.scrolled { cmds.after(std.time.millis(50), .AutoScroll) }
+}
+
+/// Shows `text` at the top right for a moment.
+priv fn App.show_toast(mut a: App, text: str, mut cmds: ui.Cmds<Msg>) {
+    a.toast = text.clone()
+    cmds.after(std.time.millis(1500), .Untoast)
+}
+
+/// Where the row on screen that holds offset `at` starts and ends (before a wrap's break).
+pub fn App.row_start(a: App, at: u64) -> u64 {
+    let line = napkin.edit.line_of(a.buf.text, at)
+    let rows = a.rows(line)
+    rows[napkin.edit.row_of(rows, at)]
+}
+
+pub fn App.row_end(a: App, at: u64) -> u64 {
+    let t = a.buf.text
+    let line = napkin.edit.line_of(t, at)
+    let rows = a.rows(line)
+    let r = napkin.edit.row_of(rows, at)
+    if r + 1 < rows.len() { napkin.edit.prev_boundary(t, rows[r + 1]) } else { napkin.edit.line_end(t, at) }
+}
+
+/// Where a dragged answer from line `from` would drop for a point: only on a line below
+/// it (a reference points up), and never inside a word or number.
+priv fn App.drop_target(a: App, from: u64, x: f32, y: f32) -> u64 {
+    if x >= a.answer_left() || !a.pointer_in { return NONE }
+    let t = a.buf.text
+    let at = a.hit(x, y)
+    if napkin.edit.line_of(t, at) <= from { return NONE }
+    let end = napkin.edit.line_end(t, at)
+    let i = at
+    while i < end && i > napkin.edit.line_start(t, at) && t.byte(i) != ' ' && t.byte(i - 1) != ' ' { i += 1 }
+    i
 }
 
 /// Inserts a reference to line `from`'s answer at offset `at`, with spaces around it where
@@ -716,11 +915,34 @@ priv fn App.suggestion(a: App) -> str {
     napkin.calc.completion(a.results, napkin.edit.line_of(a.buf.text, c), before)
 }
 
-priv fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { Native } {
+priv fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>) needs { Native } {
     let by: napkin.edit.Step = if mods.cmd { .Line } else if mods.opt { .Word } else { .Char }
+    // The Emacs keys every Mac text field has.
+    if mods.ctrl && !mods.cmd && key is .Char { .. } {
+        let .Char { ch } = key else { return }
+        let t = a.buf.text
+        let c = a.buf.caret
+        if ch == 'a' { a.buf.move_to(a.row_start(c), mods.shift) }
+        else if ch == 'e' { a.buf.move_to(a.row_end(c), mods.shift) }
+        else if ch == 'k' {
+            let end = napkin.edit.line_end(t, c)
+            a.buf.move_to(if end > c { end } else { std.num.min(end + 1, t.len()) }, true)
+            if a.buf.has_selection() { a.buf.insert("") }
+        }
+        else if ch == 'f' { a.buf.right(.Char, mods.shift) }
+        else if ch == 'b' { a.buf.left(.Char, mods.shift) }
+        else if ch == 'n' { a.vertical(1, mods.shift) }
+        else if ch == 'p' { a.vertical(-1, mods.shift) }
+        else if ch == 'd' { a.buf.delete_forward(.Char) }
+        else if ch == 'h' { a.buf.backspace(.Char) }
+        return
+    }
     match key {
-        .Left => a.buf.left(by, mods.shift)
-        .Right => a.buf.right(by, mods.shift)
+        // Cmd-Left and Cmd-Right go to the ends of the row on screen, as in other Mac apps.
+        .Left => if mods.cmd { a.buf.move_to(a.row_start(a.buf.caret), mods.shift) } else { a.buf.left(by, mods.shift) }
+        .Right => if mods.cmd { a.buf.move_to(a.row_end(a.buf.caret), mods.shift) } else { a.buf.right(by, mods.shift) }
+        .PageUp => for _ in 0..std.num.max(a.visible, 2) - 1 { a.vertical(-1, mods.shift) }
+        .PageDown => for _ in 0..std.num.max(a.visible, 2) - 1 { a.vertical(1, mods.shift) }
         .Up => if mods.cmd { a.buf.move_to(0, mods.shift) } else { a.vertical(-1, mods.shift) }
         .Down => if mods.cmd { a.buf.move_to(a.buf.text.len(), mods.shift) } else { a.vertical(1, mods.shift) }
         .Home => a.buf.move_to(napkin.edit.line_start(a.buf.text, a.buf.caret), mods.shift)
@@ -731,23 +953,32 @@ priv fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { Native } {
         .Space => a.buf.insert(" ")
         .Tab => a.buf.insert("    ")
         .Escape => a.buf.move_to(a.buf.caret, false)
-        .Char { ch } => if mods.cmd { a.command(ch, mods.shift, mods.opt) }
+        .Char { ch } => if mods.cmd { a.command(ch, mods.shift, mods.opt, mut cmds) }
         _ => {}
     }
 }
 
 /// Cmd shortcuts: select all, copy, cut, paste, undo, redo, and copy the sheet as a picture.
-priv fn App.command(mut a: App, ch: u32, shift: bool, opt: bool) needs { Native } {
+priv fn App.command(mut a: App, ch: u32, shift: bool, opt: bool, mut cmds: ui.Cmds<Msg>) needs { Native } {
     // Opt-Cmd-C (Edit > Copy as Markdown); Option turns `c` into `ç` on most layouts.
-    if opt && (ch == 'c' || ch == 0xE7) { copy(napkin.calc.markdown(a.buf.text, a.results)) }
+    if opt && (ch == 'c' || ch == 0xE7) {
+        copy(napkin.calc.markdown(a.buf.text, a.results))
+        a.show_toast("Copied as Markdown", mut cmds)
+    }
     else if ch == 'a' { a.buf.select_all() }
-    else if ch == 'c' && shift { a.snap = .Asked }
+    else if ch == 'c' && shift {
+        a.snap = .Asked
+        a.show_toast("Copied picture", mut cmds)
+    }
     else if ch == 'c' { copy(a.buf.selected()) }
     else if ch == 'x' {
+        // With nothing selected there is nothing to cut, and no undo step.
+        if !a.buf.has_selection() { return }
         copy(a.buf.selected())
         a.buf.insert("")
     }
-    else if ch == 'v' { a.buf.insert(paste()) }
+    // Text from Windows or the web may end lines with `\r\n`.
+    else if ch == 'v' { a.buf.insert(paste().replace("\r\n", "\n").replace("\r", "\n")) }
     else if ch == 'z' && shift { a.buf.redo() }
     else if ch == 'z' { a.buf.undo() }
 }
@@ -800,6 +1031,13 @@ priv fn App.save_layout(a: App) needs { std.sys.Fs } {
     if a.path.is_empty() { return }
     let s: str = ""
     std.text.push_u64(mut s, a.answer_w.to_u64())
+    if !a.collapsed.is_empty() {
+        s.push("\nfolded")
+        for i in 0..a.buf.line_ids.len() {
+            if a.collapsed.contains(a.buf.line_ids[i]) { s.push(" ${i + 1}") }
+        }
+    }
+    s.push("\n")
     let _ = try std.sys.write_text(layout_path(a.path), s)
 }
 

@@ -23,7 +23,8 @@ pub fn wrap(text: str, start: u64, end: u64, cols: u64, indent: u64) -> Vec<u64>
             brk = i
             continue
         }
-        if width + 1 > cap {
+        let w = cluster_width(text, i)
+        if width + w > cap && width > 0 {
             let next = if brk > row_start { brk } else { i }
             rows.push(next)
             row_start = next
@@ -31,7 +32,7 @@ pub fn wrap(text: str, start: u64, end: u64, cols: u64, indent: u64) -> Vec<u64>
             width = scalars(text, next, i)
             continue
         }
-        width += 1
+        width += w
         i = next_boundary(text, i)
     }
     rows
@@ -60,8 +61,11 @@ pub fn offset_in_row(text: str, rows: Vec<u64>, line_end: u64, indent: u64, r: u
     let i = rows[r]
     let c: u64 = 0
     while i < stop && c < want {
+        // A wide character is reached from the nearer of its two columns.
+        let w = cluster_width(text, i)
+        if c + w > want && want - c < w - (want - c) { break }
+        c += w
         i = next_boundary(text, i)
-        c += 1
     }
     i
 }

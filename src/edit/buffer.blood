@@ -290,23 +290,117 @@ pub fn nth_line_start(text: str, line: u64) -> u64 {
 }
 
 /// Scalars in `text[a..z]`.
+/// The columns `text[a..z]` takes in a monospaced font: one per character, two for wide
+/// ones (CJK and emoji), none for marks that join the character before (accents, emoji
+/// modifiers and joiners).
 pub fn scalars(text: str, a: u64, z: u64) -> u64 {
     let n: u64 = 0
-    for i in a..z { if !is_continuation(text.byte(i)) { n += 1 } }
+    let i = a
+    while i < z {
+        n += cluster_width(text, i)
+        i = next_boundary(text, i)
+    }
     n
 }
 
 priv fn is_continuation(c: u8) -> bool { c >= 0x80 && c < 0xC0 }
 
+/// The scalar value at `i` and its length in bytes.
+priv fn scalar_at(text: str, i: u64) -> (u32, u64) {
+    let c = text.byte(i)
+    if c < 0x80 { return (c.to_u32(), 1) }
+    let len: u64 = if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+    let v: u32 = (c & (if len == 2 { 0x1F } else if len == 3 { 0x0F } else { 0x07 })).to_u32()
+    for k in 1..len {
+        if i + k >= text.len() { return (0xFFFD, k) }
+        v = (v << 6) | (text.byte(i + k) & 0x3F).to_u32()
+    }
+    (v, len)
+}
+
+/// Scalars that attach to the one before: combining marks, variation selectors, the
+/// zero-width joiner, skin tones and emoji tags.
+priv fn extends(c: u32) -> bool {
+    (c >= 0x0300 && c <= 0x036F) || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x20D0 && c <= 0x20FF)
+        || (c >= 0xFE00 && c <= 0xFE0F) || c == 0x200D || (c >= 0x1F3FB && c <= 0x1F3FF) || (c >= 0xE0020 && c <= 0xE007F)
+}
+
+priv fn regional(c: u32) -> bool { c >= 0x1F1E6 && c <= 0x1F1FF }
+
+priv fn wide(c: u32) -> bool {
+    (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3)
+        || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60)
+        || (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0x1F300 && c <= 0x1FAFF) || (c >= 0x20000 && c <= 0x3FFFD)
+        || (c >= 0x2600 && c <= 0x27BF && c != 0x2713) || regional(c)
+}
+
+/// The columns the character cluster starting at `i` takes.
+pub fn cluster_width(text: str, i: u64) -> u64 {
+    let (c, _) = scalar_at(text, i)
+    if c == '\n' { return 1 }
+    if wide(c) { 2 } else if extends(c) { 0 } else { 1 }
+}
+
+/// The start of the character cluster before `from`: an emoji with its modifiers, a
+/// letter with its accents, or a flag, so the caret never lands inside one.
 pub fn prev_boundary(text: str, from: u64) -> u64 {
+    let i = prev_scalar(text, from)
+    loop {
+        if i == 0 { return 0 }
+        let (c, _) = scalar_at(text, i)
+        let p = prev_scalar(text, i)
+        let (pc, _) = scalar_at(text, p)
+        // Joined: this scalar extends the one before, or follows a joiner.
+        if extends(c) || pc == 0x200D {
+            i = p
+            continue
+        }
+        // A flag is a pair of regional indicators: step back one more when the run of
+        // indicators before this one has odd length.
+        if regional(c) && regional(pc) {
+            let run: u64 = 0
+            let j = i
+            while j > 0 {
+                let q = prev_scalar(text, j)
+                let (qc, _) = scalar_at(text, q)
+                if !regional(qc) { break }
+                run += 1
+                j = q
+            }
+            if run % 2 == 1 { return p }
+        }
+        return i
+    }
+}
+
+priv fn prev_scalar(text: str, from: u64) -> u64 {
     let i = from - 1
     while i > 0 && is_continuation(text.byte(i)) { i -= 1 }
     i
 }
 
+/// The end of the character cluster that starts at `from`.
 pub fn next_boundary(text: str, from: u64) -> u64 {
-    let i = from + 1
-    while i < text.len() && is_continuation(text.byte(i)) { i += 1 }
+    let (c, len) = scalar_at(text, from)
+    let i = from + len
+    let n = text.len()
+    if regional(c) && i < n {
+        let (d, dl) = scalar_at(text, i)
+        if regional(d) { i += dl }
+    }
+    while i < n {
+        let (d, dl) = scalar_at(text, i)
+        if extends(d) {
+            i += dl
+            // A joiner pulls in the next scalar too (👩‍💻).
+            if d == 0x200D && i < n {
+                let (_, el) = scalar_at(text, i)
+                i += el
+            }
+            continue
+        }
+        break
+    }
     i
 }
 
@@ -331,6 +425,18 @@ pub fn Buffer.renumber_refs(mut b: Buffer, old_ids: Vec<u64>) {
     let i: u64 = 0
     let copied: u64 = 0
     while i + 6 <= n {
+        // Comments and quoted text are prose: `// see line 2` stays as written.
+        let c = text.byte(i)
+        if c == '/' && i + 1 < n && text.byte(i + 1) == '/' {
+            while i < n && text.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        if c == '"' && !(i > 0 && text.byte(i - 1) >= '0' && text.byte(i - 1) <= '9') {
+            i += 1
+            while i < n && text.byte(i) != '"' && text.byte(i) != '\n' { i += 1 }
+            i += 1
+            continue
+        }
         let (num_at, num_end) = ref_at(text, i)
         if num_end == 0 { i += 1; continue }
         let k = parse_digits(text, num_at, num_end)

@@ -27,7 +27,7 @@ priv fn kind_color(k: napkin.calc.Kind) -> ui.Color {
         .Op | .Keyword | .Assign => rgb(0xC792EA)
         .Function => rgb(0x82AAFF)
         .Variable => rgb(0xF5B15E)
-        .Comment => rgb(0x5C6370)
+        .Comment => rgb(0x7F8693)
         .Heading => rgb(0xFFFFFF)
         .Label => rgb(0x9AA3AF)
         _ => rgb(0x8B93A1)
@@ -62,26 +62,30 @@ priv struct Styles {
 pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
     let font = ui.Font.sized(FONT_PT, ui.FACE_MONO)
     let cw = v.measure_text("0000000000", font) / 10.0
+    // Answers fade in as lines start calculating, but not when scrolling brings them into
+    // view or a picture is taken. Nothing fades out: a fading answer would draw over the
+    // line that moved into its place.
+    let fade = !a.scrolled && (a.snap is .Off)
     let st = Styles {
         font
         // Answers fade in and out as lines start and stop calculating, and recolor smoothly.
-        answer: v.style(ui.Style { font, color: .Some(rgb(0x7EE0A0)), fade_enter: true, fade_exit: true, animate: true })
-        answer_quiet: v.style(ui.Style { font, color: .Some(rgb(0x6E7F76)), fade_enter: true, fade_exit: true, animate: true })
+        answer: v.style(ui.Style { font, color: .Some(rgb(0x7EE0A0)), fade_enter: fade, animate: true })
+        answer_quiet: v.style(ui.Style { font, color: .Some(rgb(0x749080)), fade_enter: fade, animate: true })
         caret: v.style(ui.Style { bg: .Some(rgb(0x7EE0A0)), radius: 1.0 })
         // A suggested variable name fades in after the caret.
         ghost: v.style(ui.Style { font, color: .Some(rgb(0x5C6370)), fade_enter: true, fade_exit: true })
         selection: v.style(ui.Style { bg: .Some(ui.Color.srgb(94u8, 129u8, 172u8, 0.45)), radius: 3.0 })
         line: v.style(ui.Style { clip_children: true })
         // Line numbers stay dim; the caret's line is a little brighter.
-        number: v.style(ui.Style { font, color: .Some(rgb(0x3A3F48)), animate: true })
-        number_caret: v.style(ui.Style { font, color: .Some(rgb(0x6B7280)), animate: true })
+        number: v.style(ui.Style { font, color: .Some(rgb(0x646B77)), animate: true })
+        number_caret: v.style(ui.Style { font, color: .Some(rgb(0x9AA3AF)), animate: true })
         // A hovered reference's line glows faintly, fading in and out.
         row_hot: v.style(ui.Style { bg: .Some(ui.Color.srgb(126u8, 224u8, 160u8, 0.05)), fade_enter: true, fade_exit: true })
         // A pressed answer lifts into a pill, ready to drag onto another line.
         held: v.style(ui.Style { font, color: .Some(rgb(0x1B1D22)) })
         held_bg: v.style(ui.Style { bg: .Some(rgb(0x7EE0A0)), radius: 5.0 })
         // Why a line has no answer, quiet enough to ignore while typing.
-        note: v.style(ui.Style { font: ui.Font.sized(FONT_PT - 3.0, ui.FACE_MONO), color: .Some(rgb(0x4B515C)), fade_enter: true, fade_exit: true })
+        note: v.style(ui.Style { font: ui.Font.sized(FONT_PT - 3.0, ui.FACE_MONO), color: .Some(rgb(0x7F8693)), fade_enter: fade })
         // A note fades out when removed, so a picture would catch it mid-fade; it is drawn in
         // the background color instead while a picture is taken.
         note_hidden: v.style(ui.Style { font: ui.Font.sized(FONT_PT - 3.0, ui.FACE_MONO), color: .Some(rgb(0x1B1D22)) })
@@ -94,7 +98,7 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         divider_hot: v.style(ui.Style { bg: .Some(rgb(0x5C6370)), animate: true })
         // The list values an answer row was calculated for, which fade in as the drawer
         // opens.
-        branch: v.style(ui.Style { font, color: .Some(rgb(0x5C6370)), fade_enter: true, fade_exit: true })
+        branch: v.style(ui.Style { font, color: .Some(rgb(0x7F8693)), fade_enter: fade })
     }
     let bg = v.style(ui.Style { bg: .Some(rgb(0x1B1D22)) })
     let cols = a.text_cols(cw)
@@ -105,15 +109,32 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         v.col("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: PAD - INSET, top: TOP, right: PAD, bottom: PAD } }) { mut v =>
             let n = a.buf.line_count()
             let start = napkin.edit.nth_line_start(text, a.top)
+            // A picture stops at the last whole row; the window shows part of one more.
+            let last = if a.snap is .Off { a.visible + 1 } else { a.visible }
             loop (line: u64 = a.top, at: u64 = start, used: u64 = 0) {
-                if line >= n || used > a.visible { break }
+                if line >= n || used >= last { break }
                 let end = napkin.edit.line_end(text, at)
                 let rows = napkin.edit.wrap(text, at, end, cols, INDENT)
-                draw_line(a, mut v, st, cw, answer_w, line, at, end, rows)
-                continue(line + 1, end + 1, used + rows.len() + a.subrows(line))
+                let h = rows.len() + a.subrows(line)
+                // The first line may be scrolled partway: its box is cut to the rows left,
+                // aligned to its bottom so the rows above fall outside.
+                let skip = if line == a.top { std.num.min(a.top_row, h - 1) } else { 0 }
+                if skip > 0 {
+                    v.col("cut", ui.Box { w: .Fill, h: .Fixed { pt: (h - skip).to_f32() * LINE_H }, justify: .End, style: st.line }) { mut v =>
+                        draw_line(a, mut v, st, cw, answer_w, line, at, end, rows)
+                    }
+                } else {
+                    draw_line(a, mut v, st, cw, answer_w, line, at, end, rows)
+                }
+                continue(line + 1, end + 1, used + h - skip)
             }
         }
         if a.snap is .Off { draw_divider(a, mut v, st) }
+        if !a.toast.is_empty() && (a.snap is .Off) {
+            v.row("toast", ui.Box { w: .Fill, h: .Fixed { pt: TOP }, align: .Center, justify: .End, pad: ui.Insets { right: PAD } }) { mut v =>
+                v.text("t", a.toast, st.answer_quiet)
+            }
+        }
     }
     v.on_input { move e => input(e, cw) }
 }
@@ -138,8 +159,8 @@ priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, answer_w: f3
             }
             v.col("a", ui.Box { w: .Fixed { pt: answer_w }, h: .Fill }) { mut v =>
                 v.row("a0", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center, justify: .End }) { mut v =>
-                    if a.copied == id && a.copied_branch == NONE && (a.snap is .Off) {
-                        v.text("cp$id", "Copied", st.answer_quiet)
+                    if a.copied == id && a.copied_branch == NONE && (a.snap is .Off) && a.results.get_view(line) is .Some(r) {
+                        v.text("cp$id", "✓ ${r.answer}", st.answer_quiet)
                     } else if a.results.get_view(line) is .Some(r) && !r.answer.is_empty() {
                         if a.dragging == line && a.drag_branch == NONE && (a.snap is .Off) {
                             // A pressed answer lifts into a pill, ready to drag onto another line.
@@ -151,7 +172,7 @@ priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, answer_w: f3
                         }
                     } else if a.results.get_view(line) is .Some(r) && !r.branches.is_empty() {
                         // A folded drawer shows the range of its answers; a click unfolds it.
-                        v.text("f$id", fold_label(r, subs == 0), st.answer_quiet)
+                        v.text(if subs == 0 { "g$id" } else { "f$id" }, fold_label(r, subs == 0), st.answer_quiet)
                     } else if a.results.get_view(line) is .Some(r) && !r.note.is_empty() {
                         v.text("n$id", r.note, if a.snap is .Off { st.note } else { st.note_hidden })
                     }
@@ -162,7 +183,7 @@ priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, answer_w: f3
                         let b = r.branches[k]
                         v.row("b$k", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center, justify: .End }) { mut v =>
                             if a.copied == id && a.copied_branch == k && (a.snap is .Off) {
-                                v.text("cp", "Copied", st.answer_quiet)
+                                v.text("cp", "✓ ${b.answer}", st.answer_quiet)
                             } else if a.dragging == line && a.drag_branch == k && (a.snap is .Off) {
                                 v.row("h", ui.Box { w: .Hug, h: .Fixed { pt: LINE_H - 6.0 }, align: .Center, style: st.held_bg, pad: ui.Insets { left: 6.0, right: 6.0 } }) { mut v =>
                                     v.text("v", b.answer, st.held)
@@ -232,20 +253,24 @@ priv fn draw_hover(a: App, mut v: ui.View<Msg>, st: Styles, cols: u64) {
     let target = a.hover_line
     if target == NONE || target < a.top || target >= a.buf.line_count() { return }
     let text = a.buf.text
+    // Rows from the top of the first line shown, which may be scrolled partway.
     let above: u64 = 0
     let at = napkin.edit.nth_line_start(text, a.top)
     for line in a.top..target {
         let end = napkin.edit.line_end(text, at)
         above += napkin.edit.wrap(text, at, end, cols, INDENT).len() + a.subrows(line)
         at = end + 1
-        if above > a.visible { return }
+        if above > a.visible + a.top_row { return }
     }
     let rows = napkin.edit.wrap(text, at, napkin.edit.line_end(text, at), cols, INDENT).len()
     let subs = a.subrows(target)
     // `line 4b` lights only that answer's row, while the drawer is open.
     let one = a.hover_branch != NONE && a.hover_branch < subs
-    let y = if one { above + rows + a.hover_branch } else { above }
-    let h = if one { 1 } else { rows + subs }
+    let y0 = if one { above + rows + a.hover_branch } else { above }
+    let h0 = if one { 1 } else { rows + subs }
+    if y0 + h0 <= a.top_row { return }
+    let y = if y0 > a.top_row { y0 - a.top_row } else { 0 }
+    let h = y0 + h0 - a.top_row - y
     let id = a.buf.line_ids[target]
     let key: str = "h$id"
     if one { key.push(napkin.calc.branch_letters(a.hover_branch)) }
@@ -462,7 +487,7 @@ priv fn draw_caret(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start: u64,
 priv fn input(e: ui.InputEvent, cw: f32) -> ui.Reply<Msg> {
     match e.kind {
         .Key { key, .. } => {
-            if key is .Char { .. } && !e.mods.cmd { return .Pass }
+            if key is .Char { .. } && !e.mods.cmd && !e.mods.ctrl { return .Pass }
             .Send(.Key { key, mods: e.mods, cw })
         }
         .Text { text } => .Send(.Text { text: text.clone() })

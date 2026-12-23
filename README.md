@@ -92,8 +92,9 @@ that answer down (`line 3 + `); `-` stays a minus sign.
 
 The sheet saves itself to `~/Library/Application Support/Napkin/Sheet.txt`. Press
 Cmd-Shift-C to copy a picture of the lines on screen, down to the last one with text, as a
-rounded card with a soft shadow, ready to paste into a chat or document. Edit > Copy as
-Markdown (Opt-Cmd-C) copies the sheet as text, with line numbers and answers lined up.
+rounded card with a soft shadow, ready to paste into a chat or document (also Edit > Copy as
+Picture). Edit > Copy as Markdown (Opt-Cmd-C) copies the sheet as text, with line numbers and
+answers lined up. Folded drawers and the answer column's width are remembered.
 
 ## Build and run
 

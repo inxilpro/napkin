@@ -90,22 +90,23 @@ test "double and triple click selections" {
 }
 
 test "references follow their lines when lines are added or removed above" {
-    let b = Buffer.new("10\n20\nline 1 + line 2")
+    let b = Buffer.new("10\n20\nline 1 + line 2 4b // see line 2")
     b.move_to(0, false)
     let ids = b.line_ids.clone()
     b.insert("5\n")
     b.renumber_refs(ids)
-    assert b.text == "5\n10\n20\nline 2 + line 3"
+    // Comments are prose, so the one at the end keeps `line 2`.
+    assert b.text == "5\n10\n20\nline 2 + line 3 4b // see line 2"
     let ids2 = b.line_ids.clone()
     // Deleting the line `10` leaves its reference pointing nowhere.
     b.move_to(2, false)
     b.delete_forward(.Line)
     b.delete_forward(.Char)
     b.renumber_refs(ids2)
-    assert b.text == "5\n20\nline ? + line 2"
+    assert b.text == "5\n20\nline ? + line 2 4b // see line 2"
     b.undo()
     b.undo()
-    assert b.text == "5\n10\n20\nline 2 + line 3"
+    assert b.text == "5\n10\n20\nline 2 + line 3 4b // see line 2"
 }
 
 test "lines wrap after the last space that fits, and long words break" {
@@ -137,4 +138,22 @@ test "rows map to columns and back, counting the indent" {
     // Past the end of a wrapped row, the caret stays before the break.
     assert offset_in_row(t, rows, t.len(), 2, 0, 30) == 7
     assert offset_in_row(t, rows, t.len(), 2, 2, 30) == t.len()
+}
+
+test "the caret steps over whole emoji, flags and accented letters" {
+    let t = "a👍🏽b🇺🇸🇫🇷e\u{301}日"
+    let b = Buffer.new(t.clone())
+    b.move_to(0, false)
+    let stops: Vec<u64> = []
+    while b.caret < t.len() {
+        b.right(.Char, false)
+        stops.push(b.caret)
+    }
+    // a, 👍🏽 (8 bytes), b, 🇺🇸 (8), 🇫🇷 (8), é (e + combining accent, 3), 日 (3)
+    assert stops == [1, 9, 10, 18, 26, 29, 32]
+    b.left(.Char, false)
+    b.left(.Char, false)
+    assert b.caret == 26
+    // Wide characters take two columns; marks take none.
+    assert scalars(t, 0, t.len()) == 1 + 2 + 1 + 2 + 2 + 1 + 2
 }

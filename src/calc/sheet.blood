@@ -486,6 +486,13 @@ pub fn calculate_line(v: Vocab, mut scope: Scope, line: str) -> LineResult {
     let r = LineResult { kind, tokens: toks, value, live: reads_now(scope, line) }
     let .Some(x) = value else {
         r.note = explain(v, terms)
+        // Prose (`its answer appears on the right`) has no numbers: its words aren't
+        // operators or units, so they keep the text color.
+        let numeric = false
+        for t in r.tokens { if t.kind is .Number | .Currency | .Clock | .Date | .Reference | .Percent { numeric = true } }
+        if !numeric {
+            for i in 0..r.tokens.len() { if r.tokens[i].kind is .Keyword | .Unit | .Function | .Op { r.tokens[i].kind = .Text } }
+        }
         // Name the word: `don't know "btc"`.
         if r.note == why_text(.Unknown) {
             for t in r.tokens {

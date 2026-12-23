@@ -28,10 +28,13 @@ int64_t napkin_zone_offset(const uint8_t *name, size_t len) {
 
 // ---- Pointer ------------------------------------------------------------------------------
 
-/// Shows the left-right resize pointer over the answer divider (1), or the arrow (0).
+/// Shows the arrow (0), the left-right resize pointer over the answer divider (1), the
+/// I-beam over text (2), or the pointing hand over an answer (3).
 int32_t napkin_set_cursor(int32_t kind) {
     @autoreleasepool {
         if (kind == 1) [NSCursor.resizeLeftRightCursor set];
+        else if (kind == 2) [NSCursor.IBeamCursor set];
+        else if (kind == 3) [NSCursor.pointingHandCursor set];
         else [NSCursor.arrowCursor set];
         return 1;
     }
@@ -227,20 +230,29 @@ int32_t napkin_http_pending(void) { return g_http_pending; }
 // So choosing Copy as Markdown posts its own shortcut (Opt-Cmd-C) to the window, and the
 // app answers it the same way it answers the shortcut typed on the keyboard.
 @interface NapkinMenuTarget : NSObject
-- (void)copyAsMarkdown:(id)sender;
+- (void)sendShortcut:(NSMenuItem *)sender;
 @end
 
+static unsigned short key_code_for(NSString *c) {
+    // kVK_ANSI_* for the letters the Edit menu uses.
+    NSDictionary *codes = @{@"a": @0, @"c": @8, @"v": @9, @"x": @7, @"z": @6};
+    return [codes[c] unsignedShortValue];
+}
+
 @implementation NapkinMenuTarget
-- (void)copyAsMarkdown:(id)sender {
+/// Posts the item's own shortcut to the window, which reaches the app as that key press.
+- (void)sendShortcut:(NSMenuItem *)sender {
     NSWindow *w = NSApp.keyWindow ?: NSApp.mainWindow ?: NSApp.windows.firstObject;
     if (w == nil) return;
-    NSEventModifierFlags mods = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    NSString *key = sender.keyEquivalent.lowercaseString;
+    NSEventModifierFlags mods = sender.keyEquivalentModifierMask;
+    NSString *chars = (mods & NSEventModifierFlagOption) && [key isEqualToString:@"c"] ? @"ç" : key;
     NSEventType types[2] = {NSEventTypeKeyDown, NSEventTypeKeyUp};
     for (int i = 0; i < 2; i++) {
         NSEvent *e = [NSEvent keyEventWithType:types[i] location:NSZeroPoint modifierFlags:mods
                                      timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber
-                                       context:nil characters:@"ç" charactersIgnoringModifiers:@"c"
-                                     isARepeat:NO keyCode:8 /* kVK_ANSI_C */];
+                                       context:nil characters:chars charactersIgnoringModifiers:key
+                                     isARepeat:NO keyCode:key_code_for(key)];
         [NSApp postEvent:e atStart:NO];
     }
 }
@@ -261,13 +273,39 @@ static void add_edit_items(int attempts_left) {
         }
         return;
     }
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Copy as Markdown"
-                                                  action:@selector(copyAsMarkdown:)
-                                           keyEquivalent:@"c"];
-    item.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
-    item.target = g_menu_target;
+    // pkg/ui's items act on the first responder, which isn't the sheet, so they stay
+    // greyed out. Point them at shortcuts the sheet answers instead.
+    for (NSMenuItem *it in edit.itemArray) {
+        if (it.isSeparatorItem || it.keyEquivalent.length == 0) continue;
+        it.action = @selector(sendShortcut:);
+        it.target = g_menu_target;
+    }
     NSInteger copy = [edit indexOfItemWithTitle:@"Copy"];
-    [edit insertItem:item atIndex:copy >= 0 ? copy + 1 : edit.numberOfItems];
+    NSInteger at = copy >= 0 ? copy + 1 : edit.numberOfItems;
+    NSMenuItem *md = [[NSMenuItem alloc] initWithTitle:@"Copy as Markdown" action:@selector(sendShortcut:) keyEquivalent:@"c"];
+    md.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    md.target = g_menu_target;
+    [edit insertItem:md atIndex:at];
+    NSMenuItem *pic = [[NSMenuItem alloc] initWithTitle:@"Copy as Picture" action:@selector(sendShortcut:) keyEquivalent:@"c"];
+    pic.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    pic.target = g_menu_target;
+    [edit insertItem:pic atIndex:at + 1];
+
+    NSMenu *app_menu = NSApp.mainMenu.itemArray.firstObject.submenu;
+    if (app_menu != nil && [app_menu indexOfItemWithTitle:@"About Napkin"] < 0) {
+        NSMenuItem *about = [[NSMenuItem alloc] initWithTitle:@"About Napkin" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+        about.target = NSApp;
+        [app_menu insertItem:about atIndex:0];
+        [app_menu insertItem:[NSMenuItem separatorItem] atIndex:1];
+    }
+
+    // The window keeps room for a few lines and their answers, and reopens where it was.
+    NSWindow *w = NSApp.windows.firstObject;
+    if (w != nil) {
+        w.contentMinSize = NSMakeSize(420, 200);
+        [w setFrameUsingName:@"NapkinMain"];
+        w.frameAutosaveName = @"NapkinMain";
+    }
 }
 
 /// Adds Edit > Copy as Markdown once pkg/ui has built the menu bar.
@@ -300,8 +338,9 @@ static void add_check_for_updates_item(int attempts_left) {
                                                   action:NSSelectorFromString(@"checkForUpdates:")
                                            keyEquivalent:@""];
     item.target = g_updater_controller;
-    [app_menu insertItem:item atIndex:0];
-    [app_menu insertItem:[NSMenuItem separatorItem] atIndex:1];
+    NSInteger about = [app_menu indexOfItemWithTitle:@"About Napkin"];
+    [app_menu insertItem:item atIndex:about >= 0 ? about + 1 : 0];
+    if (about < 0) [app_menu insertItem:[NSMenuItem separatorItem] atIndex:1];
 }
 
 /// Starts Sparkle. Returns 1 when the updater runs and 0 outside a bundle that embeds it.
