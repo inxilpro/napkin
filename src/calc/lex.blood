@@ -8,6 +8,8 @@ pub enum Kind {
     Number
     /// A time of day: `2:47 PM`, `14:30`, `3pm`. `num` holds seconds since midnight.
     Clock
+    /// A date written `2027-01-05`. `num` holds days since 1970-01-01.
+    Date
     Word
     Op
     LParen
@@ -66,6 +68,13 @@ pub fn lex(line: str) -> Vec<Token> {
             let end = if j < n { j + 1 } else { n }
             out.push(Token { kind: .Comment, start: i, end })
             i = end
+            continue
+        }
+        let iso = iso_date_at(line, i)
+        if !std.f64.is_nan(iso) {
+            if std.f64.is_finite(iso) { out.push(Token { kind: .Date, start: i, end: i + 10, num: iso }) }
+            else { out.push(Token { kind: .Number, start: i, end: i + 10, num: std.f64.NAN }) }
+            i += 10
             continue
         }
         let (clock_end, secs) = clock_at(line, i)
@@ -303,6 +312,27 @@ priv fn scan_number(line: str, from: u64) -> (u64, f64) {
     }
     let value = std.num.parse_f64(digits) ?? 0.0
     (i, value)
+}
+
+/// The day number of a `YYYY-MM-DD` date at `i`, or not a number.
+priv fn iso_date_at(line: str, i: u64) -> f64 {
+    if i + 10 > line.len() || (i > 0 && is_digit(line.byte(i - 1))) { return std.f64.NAN }
+    if i + 10 < line.len() && is_digit(line.byte(i + 10)) { return std.f64.NAN }
+    for k in 0..10 {
+        let c = line.byte(i + k)
+        let ok = if k == 4 || k == 7 { c == '-' } else { is_digit(c) }
+        if !ok { return std.f64.NAN }
+    }
+    // An invalid date (`2027-02-30`) is still a date, so it reads as no number at all
+    // rather than as subtraction.
+    let d = date_of(digits_at(line, i, 4), digits_at(line, i + 5, 2), digits_at(line, i + 8, 2))
+    if std.f64.is_finite(d) { d } else { std.f64.INFINITY }
+}
+
+priv fn digits_at(line: str, at: u64, len: u64) -> f64 {
+    let n: f64 = 0.0
+    for k in at..at + len { n = n * 10.0 + (line.byte(k) - '0').to_f64() }
+    n
 }
 
 priv fn group_of_three(line: str, at: u64) -> bool {

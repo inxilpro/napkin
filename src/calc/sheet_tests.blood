@@ -4,8 +4,8 @@ namespace napkin.calc
 priv fn answers(text: str) -> str {
     let v = Vocab.standard()
     let out: str = ""
-    // 4:05 pm, so answers that read `now` are fixed.
-    let rs = calculate(v, text, 16.0 * 3600.0 + 5.0 * 60.0)
+    // Wednesday, Dec 23, 2026 at 4:05 pm, so answers that read `now` and `today` are fixed.
+    let rs = calculate(v, text, 20810.0 * 86400.0 + 16.0 * 3600.0 + 5.0 * 60.0)
     for i in 0..rs.len() {
         if i > 0 { out.push(" | ") }
         out.push(rs[i].answer)
@@ -264,7 +264,8 @@ test "intervals between times of day" {
 
 test "lines that could be read wrong have no answer" {
     assert answer("Dec 25 + 3") == ""
-    assert answer("today + 3 days") == ""
+    assert answer("next week") == ""
+    assert answer("2027-02-30") == ""
     assert answer("1,5") == ""
     assert answer("1.2.3") == ""
     assert answer("€10 + $10") == ""
@@ -282,4 +283,40 @@ test "math notation" {
     assert answer("-2 ^ 2") == "-4"
     assert answers("x = 5\nx squared\n2x") == "5 | 25 | 10"
     assert answers("$10\n$20\nsum\naverage") == "$10.00 | $20.00 | $30.00 | $15.00"
+}
+
+// The fixed time in `answers` is Wednesday, Dec 23, 2026.
+test "dates and days" {
+    assert answer("today") == "Wed, Dec 23, 2026"
+    assert answer("tomorrow") == "Thu, Dec 24, 2026"
+    assert answer("friday") == "Fri, Dec 25, 2026"
+    assert answer("wednesday") == "Wed, Dec 23, 2026"
+    assert answer("next friday") == "Fri, Jan 1, 2027"
+    assert answer("last wednesday") == "Wed, Dec 16, 2026"
+    assert answer("25 December 2027") == "Sat, Dec 25, 2027"
+    assert answer("Dec 25, 2027") == "Sat, Dec 25, 2027"
+    assert answer("2027-01-05") == "Tue, Jan 5, 2027"
+    assert answer("May") == ""
+}
+
+test "a date without a year is the nearest one" {
+    assert answer("Jan 5") == "Tue, Jan 5, 2027"
+    assert answer("Dec 1") == "Tue, Dec 1, 2026"
+    assert answer("until Dec 1") == "343 days"
+    assert answer("since Jan 1") == "356 days"
+}
+
+test "date arithmetic" {
+    assert answer("Dec 25 - today") == "2 days"
+    assert answer("days until Dec 25") == "2 days"
+    assert answer("2027-01-05 - 2026-12-25") == "11 days"
+    assert answer("March 12 + 3 weeks") == "Fri, Apr 2, 2027"
+    assert answer("Jan 31, 2027 + 1 month") == "Sun, Feb 28, 2027"
+    assert answer("Feb 29, 2028 + 1 year") == "Wed, Feb 28, 2029"
+    assert answer("3 days ago") == "Sun, Dec 20, 2026"
+    assert answer("2 weeks from now") == "Wed, Jan 6, 2027"
+    assert answer("in 3 days") == "Sat, Dec 26, 2026"
+    assert answer("in 2024 we spent 500") == "500"
+    assert answer("today + 3 hours") == ""
+    assert answer("today * 2") == ""
 }

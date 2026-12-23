@@ -2,7 +2,7 @@ namespace napkin.calc
 
 /// What a unit measures. Units convert only within one dimension.
 @derive(Copy, Eq)
-pub enum Dim { None, Length, Mass, Time, Data, Temperature, Volume, Area, Angle, Currency, Clock }
+pub enum Dim { None, Length, Mass, Time, Data, Temperature, Volume, Area, Angle, Currency, Clock, Date }
 
 /// One unit. `factor` and `offset` take a value to the dimension's base unit:
 /// `base = value * factor + offset` (only temperatures need an offset).
@@ -56,10 +56,21 @@ pub enum Meaning {
     Rate(u32, u32)
     /// A power after a number: `5 squared`, `2 cubed`.
     Power(f64)
-    /// A month name, which makes a date beside a number (`Dec 25`).
-    Month
-    /// A word for a date or day (`today`, `Friday`). Napkin has no dates yet, so a line
-    /// with one gets no answer rather than a wrong one.
+    /// A month name (1-12), which makes a date beside a number (`Dec 25`).
+    Month(f64)
+    /// A day this many days from today: `today` 0, `tomorrow` 1, `yesterday` -1.
+    Day(f64)
+    /// A weekday (0 Monday to 6 Sunday): `friday` is the coming one, or today; `next`
+    /// (1) is a week after that, and `last` (-1) the latest one before today.
+    Weekday(f64, f64)
+    /// `3 days ago`, `2 weeks from now`
+    Ago
+    FromNow
+    /// `until Dec 25`, `since March 3`: days between today and a date.
+    Until
+    Since
+    /// A word for a span of dates Napkin cannot pin down (`next week`), so a line with
+    /// one gets no answer rather than a wrong one.
     Date
 }
 
@@ -75,6 +86,8 @@ pub struct Vocab {
     pub rereads: Vec<Reread> = []
     /// The unit of times of day (`2:47 pm`), in seconds since midnight.
     pub clock: u32 = NO_UNIT
+    /// The unit of dates, in days since 1970-01-01.
+    pub date: u32 = NO_UNIT
     /// The longest phrase, in words.
     pub max_words: u64
     /// Decimal places answers show (numbers below 1 keep two significant digits).
@@ -120,9 +133,27 @@ pub fn Vocab.standard() -> Vocab {
     v.words("what", .What)
     v.words("at", .Op('*'))
 
-    // Dates are not supported yet; see `Meaning.Date`.
-    v.words("jan, january, feb, february, mar, march, apr, april, may, jun, june, jul, july, aug, august, sep, sept, september, oct, october, nov, november, dec, december", .Month)
-    v.words("today, tomorrow, yesterday, monday, tuesday, wednesday, thursday, friday, saturday, sunday, next week, last week, next month, last month, next year, last year, from now, ago", .Date)
+    // Dates. The lexer reads `2027-01-05`; `today` comes from the scope.
+    v.date = v.units.len().to_u32()
+    v.units.push(UnitDef { symbol: "", dim: .Date, factor: 86400.0 })
+    let months: [str; 12] = ["jan, january", "feb, february", "mar, march", "apr, april", "may", "jun, june",
+        "jul, july", "aug, august", "sep, sept, september", "oct, october", "nov, november", "dec, december"]
+    for i in 0..12 { v.words(months[i], .Month((i + 1).to_f64())) }
+    v.words("today", .Day(0.0))
+    v.words("tomorrow", .Day(1.0))
+    v.words("yesterday", .Day(-1.0))
+    let days: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    for i in 0..7 {
+        let k = i.to_f64()
+        v.words("${days[i]}, this ${days[i]}", .Weekday(k, 0.0))
+        v.words("next ${days[i]}", .Weekday(k, 1.0))
+        v.words("last ${days[i]}", .Weekday(k, -1.0))
+    }
+    v.words("ago", .Ago)
+    v.words("from now, from today, later", .FromNow)
+    v.words("until, till, til", .Until)
+    v.words("since", .Since)
+    v.words("next week, last week, this week, next month, last month, this month, next year, last year, this year", .Date)
 
     // Multipliers.
     v.words("=k, thousand, thousands", .Scale(1000.0))

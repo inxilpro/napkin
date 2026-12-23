@@ -17,11 +17,15 @@ pub struct LineResult {
 }
 
 /// Evaluates every line of `text` from the top, the way the answer column shows it. `now`
-/// is the time of day in seconds since local midnight (negative when unknown).
+/// is the local time in seconds since 1970-01-01 00:00 local (negative when unknown), for
+/// `now`, `noon` and `today`.
 pub fn calculate(v: Vocab, text: str, now: f64) -> Vec<LineResult> {
     let out: Vec<LineResult> = []
     let scope = Scope.new()
-    scope.now = now
+    if now >= 0.0 {
+        scope.now = std.f64.rem_euclid(now, 86400.0)
+        scope.today = std.f64.floor(now / 86400.0)
+    }
     let lines = text.split("\n")
     for line in lines {
         out.push(calculate_line(v, mut scope, line))
@@ -71,7 +75,9 @@ priv fn reads_total(v: Vocab, line: str, toks: Vec<Token>) -> bool {
 /// Whether `line` reads `now`, or a variable that did: the answer then changes with time.
 priv fn reads_now(scope: Scope, line: str) -> bool {
     let lower = ascii_lower(line)
-    for word in ["now", "current time", "noon", "midday", "midnight"] {
+    for word in ["now", "current time", "noon", "midday", "midnight", "today", "tomorrow", "yesterday",
+        "day", "ago", "later", "until", "till", "since", "jan", "feb", "mar", "apr", "may", "jun", "jul",
+        "aug", "sep", "oct", "nov", "dec"] {
         if lower.contains(word) { return true }
     }
     for name in scope.live { if lower.contains(name) { return true } }

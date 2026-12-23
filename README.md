@@ -44,8 +44,12 @@ flights + hotel + food           $2,222.80
   `sum`/`total` and `average` over the block of lines above (up to a blank line or heading).
 - Notes stay out of the way: other words are commentary (`3 apples + 4 apples`), and `label:`,
   `// comments`, `"quoted text"` and `# headings` are ignored.
-- Lines Napkin could read more than one way have no answer rather than a wrong one: dates
-  (`Dec 25 + 3`, `today`), `1,5`, and mixed currencies.
+- Dates: `today`, `tomorrow`, `friday`, `next friday`, `last friday`, `Dec 25`, `25 May 2027`
+  and `2027-01-05`. `Dec 25 - today` and `days until Dec 25` count days, and
+  `March 12 + 3 weeks`, `Jan 31 + 1 month`, `3 days ago`, `2 weeks from now` and `in 3 days`
+  give dates. A date without a year is the nearest one, so in December `Jan 5` is next month.
+- Lines Napkin could read more than one way have no answer rather than a wrong one:
+  `Dec 25 + 3`, `next week`, `1,5`, and mixed currencies.
 
 Typing the first three letters of a variable defined above shows the rest of its name;
 Tab or Right accepts it.

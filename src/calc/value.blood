@@ -58,6 +58,7 @@ pub fn Vocab.add(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value> {
         let s = v.add(Value { n: a.n, unit: a.unit, pct: a.pct }, Value { n: b.n, unit: b.unit, pct: b.pct }, sign)?
         return .Some(Value { n: s.n, unit: s.unit, pct: s.pct, per })
     }
+    if v.dim(a.unit) is .Date || v.dim(b.unit) is .Date { return v.add_date(a, b, sign) }
     if v.dim(a.unit) is .Clock || v.dim(b.unit) is .Clock { return v.add_clock(a, b, sign) }
     if b.pct && !a.pct { return .Some(a.with_n(a.n * (1.0 + sign * b.n))) }
     if a.pct {
@@ -89,12 +90,39 @@ priv fn Vocab.add_clock(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value
     .Some(Value { n: std.f64.rem_euclid(clock.n + sign * secs.n, 86400.0), unit: v.clock })
 }
 
+/// Dates: `Dec 25 - today` is the days between them, and `today + 3 weeks` or
+/// `Jan 31 + 1 month` is a date. Durations must come to whole days (dates have no time of
+/// day yet); months and years move along the calendar.
+priv fn Vocab.add_date(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value> {
+    let a_date = v.dim(a.unit) is .Date
+    let b_date = v.dim(b.unit) is .Date
+    if a_date && b_date {
+        if sign > 0.0 { return .None }
+        return .Some(Value { n: a.n - b.n, unit: v.unit_symbol("days"), span: true })
+    }
+    if b_date && sign < 0.0 { return .None }
+    let (date, span) = if a_date { (a, b) } else { (b, a) }
+    if span.pct || span.per != NO_UNIT || !(v.dim(span.unit) is .Time) { return .None }
+    let sym = v.units[span.unit.to_u64()].symbol
+    let whole = span.n == std.f64.floor(span.n)
+    if whole && (sym == "months" || sym == "years") {
+        let months = if sym == "years" { span.n * 12.0 } else { span.n }
+        return .Some(Value { n: add_months(date.n, sign * months), unit: v.date })
+    }
+    let days = span.n * v.units[span.unit.to_u64()].factor / 86400.0
+    if (days - std.f64.round(days)).abs() > 0.000001 { return .None }
+    .Some(Value { n: date.n + sign * std.f64.round(days), unit: v.date })
+}
+
+/// Times of day and dates only add and subtract.
+priv fn Vocab.timeish(v: Vocab, x: Value) -> bool { v.dim(x.unit) is .Clock | .Date }
+
 /// Multiplying by a percentage gives a plain number (`50% × 30` is 15). A rate times what
 /// it is per cancels (`$25/h × 14 h` is $350), lengths make an area, and an amount of money
 /// times a quantity is an implicit rate (`$30 × 4 days` is $120). Other pairs of units do
 /// not multiply.
 pub fn Vocab.mul(v: Vocab, a: Value, b: Value) -> Option<Value> {
-    if v.dim(a.unit) is .Clock || v.dim(b.unit) is .Clock { return .None }
+    if v.timeish(a) || v.timeish(b) { return .None }
     if a.per != NO_UNIT || b.per != NO_UNIT {
         let (r, q) = if a.per != NO_UNIT { (a, b) } else { (b, a) }
         if q.per != NO_UNIT || q.pct { return .None }
@@ -116,7 +144,7 @@ pub fn Vocab.mul(v: Vocab, a: Value, b: Value) -> Option<Value> {
 /// Dividing two values of one dimension gives a plain ratio (`1 km / 100 m` is 10), and
 /// of two dimensions a rate (`100 km / 2 h` is 50 km/h).
 pub fn Vocab.div(v: Vocab, a: Value, b: Value) -> Option<Value> {
-    if v.dim(a.unit) is .Clock || v.dim(b.unit) is .Clock { return .None }
+    if v.timeish(a) || v.timeish(b) { return .None }
     if b.per != NO_UNIT { return .None }
     if a.per != NO_UNIT {
         if b.unit != NO_UNIT { return .None }
@@ -144,6 +172,7 @@ priv fn Vocab.area(v: Vocab, a: Value, b: Value) -> Option<Value> {
 }
 
 pub fn Vocab.modulo(v: Vocab, a: Value, b: Value) -> Option<Value> {
+    if v.timeish(a) || v.timeish(b) { return .None }
     if a.per != NO_UNIT || b.per != NO_UNIT { return .None }
     if b.unit != NO_UNIT {
         if a.unit == NO_UNIT { return .None }

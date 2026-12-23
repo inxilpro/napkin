@@ -1,0 +1,82 @@
+namespace napkin.calc
+
+// Dates are whole days since 1970-01-01 in local time, held in an `f64` like every other
+// amount. The calendar is the proleptic Gregorian one, converted with Howard Hinnant's
+// days-from-civil algorithm.
+
+/// Days since 1970-01-01 for a year, month (1-12) and day.
+pub fn days_from_civil(year: f64, month: f64, day: f64) -> f64 {
+    let y = if month <= 2.0 { year - 1.0 } else { year }
+    let era = std.f64.floor(y / 400.0)
+    let yoe = y - era * 400.0
+    let mp = if month > 2.0 { month - 3.0 } else { month + 9.0 }
+    let doy = std.f64.floor((153.0 * mp + 2.0) / 5.0) + day - 1.0
+    let doe = yoe * 365.0 + std.f64.floor(yoe / 4.0) - std.f64.floor(yoe / 100.0) + doy
+    era * 146097.0 + doe - 719468.0
+}
+
+/// The year, month (1-12) and day of a day number.
+pub fn civil_from_days(days: f64) -> (f64, f64, f64) {
+    let z = days + 719468.0
+    let era = std.f64.floor(z / 146097.0)
+    let doe = z - era * 146097.0
+    let yoe = std.f64.floor((doe - std.f64.floor(doe / 1460.0) + std.f64.floor(doe / 36524.0) - std.f64.floor(doe / 146096.0)) / 365.0)
+    let doy = doe - (365.0 * yoe + std.f64.floor(yoe / 4.0) - std.f64.floor(yoe / 100.0))
+    let mp = std.f64.floor((5.0 * doy + 2.0) / 153.0)
+    let d = doy - std.f64.floor((153.0 * mp + 2.0) / 5.0) + 1.0
+    let m = if mp < 10.0 { mp + 3.0 } else { mp - 9.0 }
+    (yoe + era * 400.0 + (if m <= 2.0 { 1.0 } else { 0.0 }), m, d)
+}
+
+/// 0 for Monday through 6 for Sunday.
+pub fn weekday(days: f64) -> f64 { std.f64.rem_euclid(days + 3.0, 7.0) }
+
+pub fn days_in_month(year: f64, month: f64) -> f64 {
+    let next = if month == 12.0 { days_from_civil(year + 1.0, 1.0, 1.0) } else { days_from_civil(year, month + 1.0, 1.0) }
+    next - days_from_civil(year, month, 1.0)
+}
+
+/// The day number of a valid date, or not a number (`Feb 30`).
+pub fn date_of(year: f64, month: f64, day: f64) -> f64 {
+    let whole = year == std.f64.floor(year) && day == std.f64.floor(day)
+    if !whole || month < 1.0 || month > 12.0 || day < 1.0 || day > days_in_month(year, month) { return std.f64.NAN }
+    days_from_civil(year, month, day)
+}
+
+/// `months` calendar months after `days`, keeping the day of the month where it exists
+/// (Jan 31 + 1 month is Feb 28).
+pub fn add_months(days: f64, months: f64) -> f64 {
+    let (y, m, d) = civil_from_days(days)
+    let k = (y * 12.0 + m - 1.0) + months
+    let ny = std.f64.floor(k / 12.0)
+    let nm = k - ny * 12.0 + 1.0
+    days_from_civil(ny, nm, std.num.min(d, days_in_month(ny, nm)))
+}
+
+/// A month and day without a year, as people mean it: the occurrence nearest `today`, so
+/// in late December `Jan 5` is next month and in January `Dec 25` was last month.
+pub fn nearest_date(today: f64, month: f64, day: f64) -> f64 {
+    let (y, _, _) = civil_from_days(today)
+    let best = std.f64.NAN
+    for dy in [-1.0f64, 0.0, 1.0] {
+        let d = date_of(y + dy, month, day)
+        if !std.f64.is_finite(d) { continue }
+        if !std.f64.is_finite(best) || (d - today).abs() < (best - today).abs() { best = d }
+    }
+    best
+}
+
+/// `Fri, Dec 25, 2026`.
+pub fn push_date(mut out: str, days: f64) {
+    let names: [str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    let months: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let (y, m, d) = civil_from_days(days)
+    out.push(names[weekday(days).to_u64()])
+    out.push(", ")
+    out.push(months[m.to_u64() - 1])
+    out.push(" ")
+    std.text.push_u64(mut out, d.to_u64())
+    out.push(", ")
+    if y < 0.0 { out.push("-") }
+    std.text.push_u64(mut out, y.abs().to_u64())
+}

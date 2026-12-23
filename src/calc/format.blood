@@ -26,6 +26,10 @@ priv fn Vocab.format_amount(v: Vocab, x: Value) -> str {
         push_clock(mut out, x.n)
         return out
     }
+    if v.dim(x.unit) is .Date {
+        push_date(mut out, x.n)
+        return out
+    }
     if x.span {
         push_span(v, mut out, x)
         return out

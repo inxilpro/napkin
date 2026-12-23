@@ -94,12 +94,12 @@ pub fn App.recalculate(mut a: App) needs { std.sys.Clock } {
     for r in a.results { if r.live { a.live = true } }
 }
 
-/// Seconds since local midnight to the whole minute (answers would show seconds that go
-/// stale between ticks), or -1 when the time zone can't be read.
+/// Local time in seconds since 1970-01-01 00:00 local, to the whole minute (answers would
+/// show seconds that go stale between ticks), or -1 when the time zone can't be read.
 priv fn local_now() -> f64 needs { std.sys.Clock } {
     let offset = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => return -1.0 }
     let mins = (std.time.wall_ns() / 1_000_000_000 + offset) / 60
-    std.f64.rem_euclid(mins.to_f64() * 60.0, 86400.0)
+    mins.to_f64() * 60.0
 }
 
 /// Scrolls so the caret's line is on screen.

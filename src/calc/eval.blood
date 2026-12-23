@@ -24,8 +24,13 @@ pub enum Term {
     Rate(u32, u32)
     /// `squared`, `cubed`
     Power(f64)
-    /// A month name; `classify` keeps it only beside a number.
-    Month
+    /// A month name; `classify` turns it and the numbers beside it into a date.
+    Month(f64)
+    /// `ago`, `from now`, `until` and `since`, holding today's day number.
+    Ago(f64)
+    FromNow(f64)
+    Until(f64)
+    Since(f64)
     /// Something Napkin cannot calculate yet (a date), so the line has no answer.
     Unsupported
 }
@@ -39,6 +44,9 @@ pub struct Scope {
     /// Seconds since local midnight when the sheet is calculated, for `now`; negative when
     /// the time is unknown.
     pub now: f64 = -1.0
+    /// Today as days since 1970-01-01, for `today` and dates without a year; not a number
+    /// when the date is unknown.
+    pub today: f64 = std.f64.NAN
     /// Lowercased names of variables whose values came from `now`.
     pub live: Vec<str> = []
 }
@@ -58,6 +66,7 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
         match t.kind {
             .Number => terms.push(if std.f64.is_finite(t.num) { Term.Val(Value.num(t.num)) } else { Term.Unsupported })
             .Clock => terms.push(.Val(Value { n: t.num, unit: v.clock }))
+            .Date => terms.push(.Val(Value { n: t.num, unit: v.date }))
             .Op => terms.push(.Op(t.num.to_u8()))
             .LParen => {
                 // `2(3 + 4)` and `(1 + 2)(3 + 4)` multiply. `40 (for 2 tickets)` does not.
@@ -80,13 +89,29 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
                 }
                 // A month is a date only beside a number (`Dec 25`, `25 May`); otherwise
                 // `may` and `march` are words.
-                let dated = term is .Some(.Month) && ((i > 0 && toks[i - 1].kind is .Number)
-                    || (i + k < toks.len() && toks[i + k].kind is .Number))
-                let kind = if term is .Some(.Month) && !dated { Kind.Text } else { term_kind(term) }
+                if term is .Some(.Month(m)) {
+                    let (used, date) = month_date(v, scope, toks, i, k, mut terms, m)
+                    if used == 0 {
+                        for j in i..i + k { toks[j].kind = .Text }
+                        i += k
+                        continue
+                    }
+                    for j in i..i + k { toks[j].kind = .Unit }
+                    terms.push(if std.f64.is_finite(date) { Term.Val(Value { n: date, unit: v.date }) } else { Term.Unsupported })
+                    i += used
+                    continue
+                }
+                // `in 3 days` at the start of a line is that long from today.
+                if term is .Some(.Convert) && terms.is_empty() && std.f64.is_finite(scope.today) && starts_duration(v, line, toks, i + 1) {
+                    for j in i..i + k { toks[j].kind = .Keyword }
+                    terms.push(.Val(Value { n: scope.today, unit: v.date }))
+                    terms.push(.Op('+'))
+                    i += k
+                    continue
+                }
+                let kind = if term is .Some(.Val(x)) && x.unit == v.date && v.lookup(join_words(line, toks, i, k)) is .Some(_) { Kind.Unit } else { term_kind(term) }
                 for j in i..i + k { toks[j].kind = kind }
-                if term is .Some(.Month) {
-                    if dated { terms.push(.Unsupported) }
-                } else if term is .Some(tm) {
+                if term is .Some(tm) {
                     // `2x` multiplies a number by the variable glued to it.
                     if tm is .Val(_) && i > from && toks[i - 1].kind is .Number && toks[i - 1].end == t.start { terms.push(.Op('*')) }
                     if tm is .Convert && k == 1 && t.end - t.start == 2 && (line.byte(t.start) | 32) == 'i' && (line.byte(t.start + 1) | 32) == 'n' { ins.push(terms.len()) }
@@ -155,9 +180,76 @@ priv fn meaning_term(v: Vocab, scope: Scope, m: Meaning) -> Option<Term> {
         .What => .Some(.What)
         .Rate(u, per) => .Some(.Rate(u, per))
         .Power(k) => .Some(.Power(k))
-        .Month => .Some(.Month)
+        .Month(m) => .Some(.Month(m))
+        .Day(k) => dated(v, scope.today, scope.today + k)
+        .Weekday(k, which) => dated(v, scope.today, weekday_from(scope.today, k, which))
+        .Ago => if std.f64.is_finite(scope.today) { .Some(.Ago(scope.today)) } else { .Some(.Unsupported) }
+        .FromNow => if std.f64.is_finite(scope.today) { .Some(.FromNow(scope.today)) } else { .Some(.Unsupported) }
+        .Until => if std.f64.is_finite(scope.today) { .Some(.Until(scope.today)) } else { .Some(.Unsupported) }
+        .Since => if std.f64.is_finite(scope.today) { .Some(.Since(scope.today)) } else { .Some(.Unsupported) }
         .Date => .Some(.Unsupported)
     }
+}
+
+/// A date term, or `Unsupported` when today is unknown.
+priv fn dated(v: Vocab, today: f64, day: f64) -> Option<Term> {
+    if std.f64.is_finite(today) { .Some(.Val(Value { n: day, unit: v.date })) } else { .Some(.Unsupported) }
+}
+
+/// Weekday `k` (0 Monday): `which` 0 is the coming one or today, 1 the one a week after,
+/// and -1 the latest before today.
+priv fn weekday_from(today: f64, k: f64, which: f64) -> f64 {
+    let wd = weekday(today)
+    if which < 0.0 { return today - (std.f64.rem_euclid(wd - k - 1.0, 7.0) + 1.0) }
+    today + std.f64.rem_euclid(k - wd, 7.0) + 7.0 * which
+}
+
+/// Reads a date around month `m` at `toks[at..at + k]`: `Dec 25`, `Dec 25, 2027`,
+/// `25 Dec` and `25 December 2027`. A day number before the month was already pushed to
+/// `terms`, so it is taken back. Returns how many tokens from `at` it used (0 when no
+/// number is beside the month) and the day number, which is not a number for an invalid
+/// date or when the year is missing and today is unknown.
+priv fn month_date(v: Vocab, scope: Scope, toks: Vec<Token>, at: u64, k: u64, mut terms: Vec<Term>, m: f64) -> (u64, f64) {
+    let _ = v
+    let n = toks.len()
+    let used = k
+    let day = std.f64.NAN
+    let before = at > 0 && toks[at - 1].kind is .Number && terms.len() > 0 && terms[terms.len() - 1] is .Val(_)
+    let after = at + k < n && toks[at + k].kind is .Number && is_day(toks[at + k].num)
+    if after {
+        day = toks[at + k].num
+        used += 1
+    } else if before {
+        day = toks[at - 1].num
+        let _ = terms.pop() ?? Term.Unsupported
+    } else {
+        return (0, 0.0)
+    }
+    // An optional year, after a comma or not.
+    let j = at + used
+    if j + 1 < n && toks[j].kind is .Comma && toks[j + 1].kind is .Number && is_year(toks[j + 1].num) {
+        return (used + 2, date_of(toks[j + 1].num, m, day))
+    }
+    if j < n && toks[j].kind is .Number && is_year(toks[j].num) {
+        return (used + 1, date_of(toks[j].num, m, day))
+    }
+    if !std.f64.is_finite(scope.today) || !is_day(day) { return (used, std.f64.NAN) }
+    // `until Jan 1` means the next one, `since Jan 1` the last one.
+    let last = if terms.len() > 0 { terms[terms.len() - 1] } else { Term.Unsupported }
+    let near = nearest_date(scope.today, m, day)
+    if last is .Until(_) && near < scope.today { return (used, date_of(civil_from_days(near).0 + 1.0, m, day)) }
+    if last is .Since(_) && near > scope.today { return (used, date_of(civil_from_days(near).0 - 1.0, m, day)) }
+    (used, near)
+}
+
+priv fn is_day(n: f64) -> bool { n == std.f64.floor(n) && n >= 1.0 && n <= 31.0 }
+
+priv fn is_year(n: f64) -> bool { n == std.f64.floor(n) && n >= 1000.0 && n <= 9999.0 }
+
+/// Whether `toks[at..]` starts with a number and a unit of time (`3 days`).
+priv fn starts_duration(v: Vocab, line: str, toks: Vec<Token>, at: u64) -> bool {
+    if at + 1 >= toks.len() || !(toks[at].kind is .Number) || !(toks[at + 1].kind is .Word) { return false }
+    if v.lookup(line[toks[at + 1].start..toks[at + 1].end]) is .Some(.Unit(u)) { v.dim(u) is .Time } else { false }
 }
 
 /// The occurrence of time of day `secs` nearest to `now`, as people mean `midnight`: at
@@ -422,6 +514,18 @@ priv fn parse_prefix(v: Vocab, mut p: Parser) -> Option<Value> {
             if amount.unit != NO_UNIT { return .None }
             Value { n: amount.n, unit: u, per: amount.per }
         }
+        // `until Dec 25`, `since March 3`
+        .Until(today) | .Since(today) => return since_or_until(v, mut p, t, today)
+        // `weeks until Dec 25` gives the answer in weeks.
+        .Unit(u) => {
+            let .Some(w) = peek(p) else { return .None }
+            if !(w is .Until(_) | .Since(_)) || !(v.dim(u) is .Time) { return .None }
+            p.pos += 1
+            let today = match w { .Until(d) | .Since(d) => d, _ => 0.0 }
+            let span = since_or_until(v, mut p, w, today)?
+            if v.units[u.to_u64()].symbol == "days" { return .Some(span) }
+            return v.convert(Value { n: span.n, unit: span.unit }, u)
+        }
         .Func(f) => {
             let arg = parse_expr(v, mut p, 40)?
             let n = if func_takes_angle(f) && v.dim(arg.unit) is .Angle {
@@ -435,11 +539,18 @@ priv fn parse_prefix(v: Vocab, mut p: Parser) -> Option<Value> {
     .Some(beside(v, mut p, q))
 }
 
+priv fn since_or_until(v: Vocab, mut p: Parser, t: Term, today: f64) -> Option<Value> {
+    let d = parse_expr(v, mut p, 6)?
+    if !(v.dim(d.unit) is .Date) { return .None }
+    let days = if t is .Until(_) { d.n - today } else { today - d.n }
+    .Some(Value { n: days, unit: v.unit_symbol("days"), span: true })
+}
+
 /// Quantities written side by side add up: `4h 54m`, `5 ft 3 in`, `1 km 200 m`. Parts of a
 /// time become a duration that reads `4 hr 54 min`.
 priv fn beside(v: Vocab, mut p: Parser, x: Value) -> Value {
     if x.unit == NO_UNIT || x.pct { return x }
-    match v.dim(x.unit) { .Currency | .Temperature | .Clock => return x, _ => {} }
+    match v.dim(x.unit) { .Currency | .Temperature | .Clock | .Date => return x, _ => {} }
     let .Some(.Val(n)) = peek(p) else { return x }
     if !(p.terms.get_cloned(p.pos + 1) is .Some(.Unit(_))) { return x }
     let save = p.pos
@@ -469,6 +580,14 @@ priv fn postfix(v: Vocab, mut p: Parser, x: Value) -> Value {
             .Scale(s) => {
                 p.pos += 1
                 continue(y.with_n(y.n * s))
+            }
+            // `3 days ago`, `2 weeks from now`
+            .Ago(today) | .FromNow(today) => {
+                p.pos += 1
+                let sign = if t is .Ago(_) { -1.0 } else { 1.0 }
+                let .Some(d) = v.add(Value { n: today, unit: v.date }, y, sign) else { break Value.num(std.f64.NAN) }
+                if !(v.dim(y.unit) is .Time) { break Value.num(std.f64.NAN) }
+                continue(d)
             }
             .Power(k) => {
                 p.pos += 1
