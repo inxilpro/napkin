@@ -62,6 +62,12 @@ pub fn lex(line: str) -> Vec<Token> {
             out.push(Token { kind: .Comment, start: i, end: n })
             return out
         }
+        // Feet and inches marks right after a number: `6'2"`.
+        if (c == '\'' || c == '"') && out.len() > 0 && out[out.len() - 1].kind is .Number && out[out.len() - 1].end == i {
+            out.push(Token { kind: .Word, start: i, end: i + 1 })
+            i += 1
+            continue
+        }
         if c == '"' {
             let j = i + 1
             while j < n && line.byte(j) != '"' { j += 1 }

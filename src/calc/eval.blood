@@ -48,7 +48,7 @@ pub enum Term {
 
 /// Why a line has no answer, shown dimmed where the answer would be.
 @derive(Copy, Eq)
-pub enum Why { Ambiguous, Compare, NoDate, Vague, BadDate, NoLine, Unanswered, NoZone, NoClip, NoBranch, NoCpi }
+pub enum Why { Ambiguous, Compare, NoDate, Vague, BadDate, NoLine, Unanswered, NoZone, NoClip, NoBranch, NoCpi, Unknown, Unbalanced }
 
 pub fn why_text(w: Why) -> str {
     match w {
@@ -63,6 +63,8 @@ pub fn why_text(w: Why) -> str {
         .NoClip => "no number on the clipboard"
         .NoBranch => "no such value of that line"
         .NoCpi => "no inflation data for then"
+        .Unknown => "unknown word"
+        .Unbalanced => "unmatched parenthesis"
     }
 }
 
@@ -130,6 +132,7 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
     let terms: Vec<Term> = []
     // Indexes into `terms` of the word `in`, which may mean inches.
     let ins: Vec<u64> = []
+    let depth: i64 = 0
     let i = from
     while i < toks.len() {
         let t = toks[i]
@@ -140,7 +143,16 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
             continue
         }
         match t.kind {
-            .Number => terms.push(if std.f64.is_finite(t.num) { Term.Val(Value.num(t.num)) } else { Term.Unsupported(.Ambiguous) })
+            .Number => {
+                // `1/2 cup` is half a cup: a fraction written without spaces binds first.
+                if i + 2 < toks.len() && toks[i + 1].kind is .Op && toks[i + 1].num == 47.0 && toks[i + 1].start == t.end
+                    && toks[i + 2].kind is .Number && toks[i + 2].start == toks[i + 1].end && std.f64.is_finite(t.num) && std.f64.is_finite(toks[i + 2].num) {
+                    terms.push(.Val(Value.num(t.num / toks[i + 2].num)))
+                    i += 3
+                    continue
+                }
+                terms.push(if std.f64.is_finite(t.num) { Term.Val(Value.num(t.num)) } else { Term.Unsupported(.Ambiguous) })
+            }
             .Clock => terms.push(.Val(Value { n: t.num, unit: v.clock }))
             .Date => terms.push(.Val(Value { n: t.num, unit: v.date }))
             // `?` stands for a comparison (`1 < 2`), which Napkin does not answer.
@@ -150,8 +162,16 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
                 let after = i + 1 < toks.len() && (toks[i + 1].kind is .Number | .LParen | .Currency | .Op)
                 if i > from && (toks[i - 1].kind is .Number | .RParen) && after { terms.push(.Op('*')) }
                 terms.push(.LParen)
+                depth += 1
             }
-            .RParen => terms.push(.RParen)
+            .RParen => {
+                depth -= 1
+                // `4 + 5) * 2`: a parenthesis that closes nothing.
+                terms.push(if depth < 0 { Term.Unsupported(.Unbalanced) } else { Term.RParen })
+            }
+            // `round(3.14, 2)`: functions take one argument, so a comma inside parentheses
+            // would be dropped silently.
+            .Comma => if depth > 0 { terms.push(.Unsupported(.Ambiguous)) }
             .Percent => terms.push(.Percent)
             .Currency => {
                 let sym: view str = line[t.start..t.end]
@@ -161,6 +181,13 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
                 let (k, term) = match_words(v, scope, line, toks, i)
                 if k == 0 {
                     toks[i].kind = .Text
+                    // A word Napkin doesn't know is commentary (`3 apples + 4 apples`),
+                    // except where it would change the answer: beside `*`, `/`, `^`, `in`,
+                    // `as` or `of` (`1 btc in usd`, `30 mpg * 12`, `3 gb / 20 mbps`).
+                    if unknown_matters(v, line, toks, i, from) {
+                        toks[i].num = 1.0
+                        terms.push(.Unsupported(.Unknown))
+                    }
                     i += 1
                     continue
                 }
@@ -457,6 +484,21 @@ priv fn skip_dollars(line: str, mut toks: Vec<Token>, i: u64) -> u64 {
     if lower != "dollars" && lower != "dollar" { return i }
     toks[i].kind = .Unit
     i + 1
+}
+
+priv fn unknown_matters(v: Vocab, line: str, toks: Vec<Token>, i: u64, from: u64) -> bool {
+    if i + 1 < toks.len() && (strong_op(toks[i + 1]) || converts(v, line, toks[i + 1])) { return true }
+    // `in c`: the word after `in` or `as` is what to convert to (`of work` is commentary).
+    if i > from && converts(v, line, toks[i - 1]) && !(v.lookup(line[toks[i - 1].start..toks[i - 1].end]) is .Some(.Of)) { return true }
+    false
+}
+
+priv fn strong_op(t: Token) -> bool { t.kind is .Op && (t.num == 42.0 || t.num == 47.0 || t.num == 94.0) }
+
+/// `in`, `to`, `as`, `into` or `of`.
+priv fn converts(v: Vocab, line: str, t: Token) -> bool {
+    if !(t.kind is .Word | .Keyword) { return false }
+    v.lookup(line[t.start..t.end]) is .Some(.Convert | .Of)
 }
 
 priv fn digits_end(line: str, a: u64, z: u64) -> u64 {
@@ -771,6 +813,8 @@ priv fn parse_prefix(v: Vocab, mut p: Parser) -> Option<Value> {
             if c != '-' && c != '+' { return .None }
             // Below `^`, so `-2 ^ 2` is -4 as in math.
             let inner = parse_expr(v, mut p, 29)?
+            // A date or time has no negative (`christmas - today` must not be `-today`).
+            if v.timeish(inner) { return .None }
             if c == '-' { inner.with_n(0.0 - inner.n) } else { inner }
         }
         .LParen => {

@@ -467,3 +467,25 @@ test "BLS responses merge into the CPI table" {
     assert std.f64.is_nan(c.month(2025.0, 10.0))
     assert Cpi.parse(c.to_text()).latest() == 324.122
 }
+
+test "words that would change the answer leave the line blank" {
+    // Unknown words beside `in`, `as`, `*` or `/` change the meaning, so no answer.
+    assert answer("1 btc in usd") == ""
+    assert answer("350 f in c") == ""
+    assert answer("christmas - today") == ""
+    assert answer("round(3.14159, 2)") == ""
+    assert answer("4 + 5) * 2") == ""
+    assert answer("budget = [100, 200") == ""
+    // Commentary elsewhere still reads as before.
+    assert answer("3 apples + 4 apples") == "7"
+    assert answer("$100 / 4 people") == "$25.00"
+    assert answer("in 2024 we spent 500") == "500"
+    // Phrases that used to be misread.
+    assert answer("a third of 90") == "30"
+    assert answer("3 out of 4 as %") == "75%"
+    assert answer("6'2\" in cm") == "187.96 cm"
+    assert answer("1/2 cup + 1/4 cup") == "0.75 cups"
+    assert answer("30 mpg * 12 gallons") == "360 mi"
+    assert answer("100 miles / 50 mph") == "2 h"
+    assert answer("$50/hr * 40 hr/week * 52 weeks") == "$104,000.00"
+}

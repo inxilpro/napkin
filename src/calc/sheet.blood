@@ -320,7 +320,13 @@ priv fn define_list(v: Vocab, mut scope: Scope, line: str) -> Option<LineResult>
     let assign = assignment(toks)
     if assign == 0 { return .None }
     let rest = line[toks[assign].end..].trim()
-    if rest.len() < 2 || !rest.starts_with("[") || !rest.ends_with("]") { return .None }
+    if !rest.starts_with("[") { return .None }
+    if rest.len() < 2 || !rest.ends_with("]") {
+        // `budget = [100, 200` would otherwise read as 100, 200.
+        let r = LineResult { kind: .Normal, tokens: toks, note: "a list needs a closing ]" }
+        record(mut scope, .None)
+        return .Some(r)
+    }
     let inner: str = ""
     inner.push(rest[1..rest.len() - 1])
     let name: str = ""
@@ -480,6 +486,17 @@ pub fn calculate_line(v: Vocab, mut scope: Scope, line: str) -> LineResult {
     let r = LineResult { kind, tokens: toks, value, live: reads_now(scope, line) }
     let .Some(x) = value else {
         r.note = explain(v, terms)
+        // Name the word: `don't know "btc"`.
+        if r.note == why_text(.Unknown) {
+            for t in r.tokens {
+                if t.kind is .Text && t.num == 1.0 {
+                    let word: str = ""
+                    word.push(line[t.start..t.end])
+                    r.note = "don't know \"$word\""
+                    break
+                }
+            }
+        }
         return r
     }
     if !std.f64.is_finite(x.n) {

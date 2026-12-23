@@ -142,7 +142,7 @@ priv fn Vocab.add_date(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value>
 }
 
 /// Times of day and dates only add and subtract.
-priv fn Vocab.timeish(v: Vocab, x: Value) -> bool { v.dim(x.unit) is .Clock | .Date }
+pub fn Vocab.timeish(v: Vocab, x: Value) -> bool { v.dim(x.unit) is .Clock | .Date }
 
 /// Multiplying by a percentage gives a plain number (`50% × 30` is 15). A rate times what
 /// it is per cancels (`$25/h × 14 h` is $350), lengths make an area, and an amount of money
@@ -152,6 +152,13 @@ pub fn Vocab.mul(v: Vocab, a: Value, b: Value) -> Option<Value> {
     if v.timeish(a) || v.timeish(b) { return .None }
     if a.per != NO_UNIT || b.per != NO_UNIT {
         let (r, q) = if a.per != NO_UNIT { (a, b) } else { (b, a) }
+        // `$50/hr × 40 hr/week` is $2,000/week: the second rate's amount cancels the first's per.
+        if a.per != NO_UNIT && b.per != NO_UNIT {
+            if a.pct || b.pct { return .None }
+            if v.convert(Value { n: b.n, unit: b.unit }, a.per) is .Some(bb) { return .Some(Value { n: a.n * bb.n, unit: a.unit, per: b.per }) }
+            if v.convert(Value { n: a.n, unit: a.unit }, b.per) is .Some(aa) { return .Some(Value { n: b.n * aa.n, unit: b.unit, per: a.per }) }
+            return .None
+        }
         if q.per != NO_UNIT || q.pct { return .None }
         if q.unit == NO_UNIT { return .Some(r.with_n(r.n * q.n)) }
         let qq = v.convert(q, r.per)?
@@ -173,7 +180,12 @@ pub fn Vocab.mul(v: Vocab, a: Value, b: Value) -> Option<Value> {
 /// of two dimensions a rate (`100 km / 2 h` is 50 km/h).
 pub fn Vocab.div(v: Vocab, a: Value, b: Value) -> Option<Value> {
     if v.timeish(a) || v.timeish(b) { return .None }
-    if b.per != NO_UNIT { return .None }
+    if b.per != NO_UNIT {
+        // `100 miles / 55 mph` is how long: the amount over the rate, in what it is per.
+        if a.per != NO_UNIT || a.pct || a.unit == NO_UNIT || b.pct { return .None }
+        let amount = v.convert(a, b.unit)?
+        return .Some(Value { n: amount.n / b.n, unit: b.per })
+    }
     if a.per != NO_UNIT {
         if b.unit != NO_UNIT { return .None }
         return .Some(a.with_n(a.n / b.n))
