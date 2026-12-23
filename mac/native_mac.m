@@ -182,6 +182,65 @@ int32_t napkin_copy_snapshot(const uint8_t *path, size_t len, float y, float h, 
     }
 }
 
+// ---- Menus -------------------------------------------------------------------------------
+
+// pkg/ui sends Cmd shortcuts on the Edit menu to the app as key presses, not menu actions.
+// So choosing Copy as Markdown posts its own shortcut (Opt-Cmd-C) to the window, and the
+// app answers it the same way it answers the shortcut typed on the keyboard.
+@interface NapkinMenuTarget : NSObject
+- (void)copyAsMarkdown:(id)sender;
+@end
+
+@implementation NapkinMenuTarget
+- (void)copyAsMarkdown:(id)sender {
+    NSWindow *w = NSApp.keyWindow ?: NSApp.mainWindow ?: NSApp.windows.firstObject;
+    if (w == nil) return;
+    NSEventModifierFlags mods = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    NSEventType types[2] = {NSEventTypeKeyDown, NSEventTypeKeyUp};
+    for (int i = 0; i < 2; i++) {
+        NSEvent *e = [NSEvent keyEventWithType:types[i] location:NSZeroPoint modifierFlags:mods
+                                     timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber
+                                       context:nil characters:@"ç" charactersIgnoringModifiers:@"c"
+                                     isARepeat:NO keyCode:8 /* kVK_ANSI_C */];
+        [NSApp postEvent:e atStart:NO];
+    }
+}
+@end
+
+static NapkinMenuTarget *g_menu_target = nil;
+
+static void add_edit_items(int attempts_left) {
+    NSMenu *edit = nil;
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+        if ([top.submenu.title isEqualToString:@"Edit"]) edit = top.submenu;
+    }
+    if (edit == nil) {
+        if (attempts_left > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                add_edit_items(attempts_left - 1);
+            });
+        }
+        return;
+    }
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Copy as Markdown"
+                                                  action:@selector(copyAsMarkdown:)
+                                           keyEquivalent:@"c"];
+    item.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
+    item.target = g_menu_target;
+    NSInteger copy = [edit indexOfItemWithTitle:@"Copy"];
+    [edit insertItem:item atIndex:copy >= 0 ? copy + 1 : edit.numberOfItems];
+}
+
+/// Adds Edit > Copy as Markdown once pkg/ui has built the menu bar.
+int32_t napkin_install_menus(void) {
+    [NSApplication sharedApplication];
+    g_menu_target = [[NapkinMenuTarget alloc] init];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        add_edit_items(50);
+    });
+    return 1;
+}
+
 // ---- Sparkle ------------------------------------------------------------------------------
 
 static id g_updater_controller = nil;

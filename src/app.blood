@@ -27,6 +27,8 @@ pub struct App {
     pub hover_line: u64 = NONE
     /// The answer of `hover_line` a hovered `line 4b` points at, or `NONE` for the line.
     pub hover_branch: u64 = NONE
+    /// Where the hovered reference starts in the text, so its pill brightens; `NONE`.
+    pub hover_pill: u64 = NONE
     /// Where the pointer last was over the editor, and whether it is still there.
     pub pointer_x: f32 = 0.0
     pub pointer_y: f32 = 0.0
@@ -248,9 +250,9 @@ priv fn App.row_at(a: App, y: f32) -> (u64, u64) {
 priv fn App.hit(a: App, x: f32, y: f32) -> u64 { a.hit_col(x, y, 0.5) }
 
 /// The line that the reference (`line 3`) under a point refers to, or `NONE`.
-priv fn App.ref_at(a: App, x: f32, y: f32) -> (u64, u64) {
+priv fn App.ref_at(a: App, x: f32, y: f32) -> (u64, u64, u64) {
     // Only the text area: not the gutter, the answers, or the padding around them.
-    if y < TOP || x < a.text_left() - INSET || x >= a.answer_left() - GAP { return (NONE, NONE) }
+    if y < TOP || x < a.text_left() - INSET || x >= a.answer_left() - GAP { return (NONE, NONE, NONE) }
     let t = a.buf.text
     let n = a.buf.line_count()
     // The row under the pointer. Past the last line there is no text, so no reference.
@@ -260,23 +262,23 @@ priv fn App.ref_at(a: App, x: f32, y: f32) -> (u64, u64) {
     while left >= rows.len() + a.subrows(line) {
         left -= rows.len() + a.subrows(line)
         line += 1
-        if line >= n { return (NONE, NONE) }
+        if line >= n { return (NONE, NONE, NONE) }
         rows = a.rows(line)
     }
     // An answer row under a line holds no text.
-    if left >= rows.len() { return (NONE, NONE) }
+    if left >= rows.len() { return (NONE, NONE, NONE) }
     // The column under the pointer, which must hold a character of that row: the indent
     // of a continuation row and the space past a row's end are not text.
     let fx = (x - a.text_left()) / a.cw
-    if fx < 0.0 { return (NONE, NONE) }
+    if fx < 0.0 { return (NONE, NONE, NONE) }
     let col = fx.to_u64()
     let lead = if left > 0 { INDENT } else { 0 }
     let end = napkin.edit.line_end(t, rows[0])
     let row_end = if left + 1 < rows.len() { rows[left + 1] } else { end }
-    if col < lead || col >= lead + napkin.edit.scalars(t, rows[left], row_end) { return (NONE, NONE) }
+    if col < lead || col >= lead + napkin.edit.scalars(t, rows[left], row_end) { return (NONE, NONE, NONE) }
     let at = napkin.edit.offset_in_row(t, rows, end, INDENT, left, col)
     let start = rows[0]
-    let .Some(r) = a.results.get_view(line) else { return (NONE, NONE) }
+    let .Some(r) = a.results.get_view(line) else { return (NONE, NONE, NONE) }
     // A reference is two tokens, `line` and its number; the space between them is part of
     // it, so the highlight does not flicker off between the two.
     for i in 1..r.tokens.len() {
@@ -288,21 +290,21 @@ priv fn App.ref_at(a: App, x: f32, y: f32) -> (u64, u64) {
         let k: u64 = 0
         let p = start + num.start
         while p < start + num.end && t.byte(p) >= '0' && t.byte(p) <= '9' {
-            if k > 1_000_000 { return (NONE, NONE) }
+            if k > 1_000_000 { return (NONE, NONE, NONE) }
             k = k * 10 + (t.byte(p) - '0').to_u64()
             p += 1
         }
         let branch = if p < start + num.end { napkin.calc.branch_index(t, p, start + num.end) } else { NONE }
-        return if k >= 1 && k <= n { (k - 1, branch) } else { (NONE, NONE) }
+        return if k >= 1 && k <= n { (k - 1, branch, start + word.start) } else { (NONE, NONE, NONE) }
     }
-    (NONE, NONE)
+    (NONE, NONE, NONE)
 }
 
 /// The line to highlight for the reference under the pointer, given everything that can
 /// move text under a still pointer (typing, scrolling, resizing) or make hover meaningless
 /// (pressing, dragging, a picture being taken).
-priv fn App.hover_ref(a: App) -> (u64, u64) {
-    if !a.pointer_in || a.pressing || a.resizing || a.dragging != NONE || !(a.snap is .Off) { return (NONE, NONE) }
+priv fn App.hover_ref(a: App) -> (u64, u64, u64) {
+    if !a.pointer_in || a.pressing || a.resizing || a.dragging != NONE || !(a.snap is .Off) { return (NONE, NONE, NONE) }
     a.ref_at(a.pointer_x, a.pointer_y)
 }
 
@@ -401,9 +403,10 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
     }
     handle(mut a, move msg, mut cmds)
     // After every message, since text can move under a pointer that has not moved.
-    let (line, branch) = a.hover_ref()
+    let (line, branch, pill) = a.hover_ref()
     a.hover_line = line
     a.hover_branch = branch
+    a.hover_pill = pill
 }
 
 priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native, std.sys.Fs, std.sys.Clock } {
@@ -629,14 +632,16 @@ priv fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { Native } {
         .Space => a.buf.insert(" ")
         .Tab => a.buf.insert("    ")
         .Escape => a.buf.move_to(a.buf.caret, false)
-        .Char { ch } => if mods.cmd { a.command(ch, mods.shift) }
+        .Char { ch } => if mods.cmd { a.command(ch, mods.shift, mods.opt) }
         _ => {}
     }
 }
 
 /// Cmd shortcuts: select all, copy, cut, paste, undo, redo, and copy the sheet as a picture.
-priv fn App.command(mut a: App, ch: u32, shift: bool) needs { Native } {
-    if ch == 'a' { a.buf.select_all() }
+priv fn App.command(mut a: App, ch: u32, shift: bool, opt: bool) needs { Native } {
+    // Opt-Cmd-C (Edit > Copy as Markdown); Option turns `c` into `ç` on most layouts.
+    if opt && (ch == 'c' || ch == 0xE7) { copy(napkin.calc.markdown(a.buf.text, a.results)) }
+    else if ch == 'a' { a.buf.select_all() }
     else if ch == 'c' && shift { a.snap = .Asked }
     else if ch == 'c' { copy(a.buf.selected()) }
     else if ch == 'x' {

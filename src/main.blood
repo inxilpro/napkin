@@ -16,11 +16,14 @@ pub extern service Native {
     /// Crops the PNG at `path` to rows `y..y+h` (points of a window `win_h` points tall),
     /// copies it to the clipboard, and deletes the file.
     priv fn copy_snapshot(path: [u8], y: f32, h: f32, win_h: f32) -> i32 = "napkin_copy_snapshot"
+    /// Adds Napkin's own items to the menus pkg/ui builds (Edit > Copy as Markdown).
+    priv fn install_menus() -> i32 = "napkin_install_menus"
 }
 
 pub fn main() -> u8 {
     provide { Native, ui.WindowHost, std.sys.Host } {
         let _ = Native.start_updater()
+        let _ = Native.install_menus()
         let app = App.load()
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()

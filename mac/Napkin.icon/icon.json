@@ -22,7 +22,7 @@
           "image-name" : "03-Coffee 2.png",
           "name" : "Coffee Stain",
           "position" : {
-            "scale" : 1,
+            "scale" : 0.9,
             "translation-in-points" : [
               -2,
               11.5
@@ -34,7 +34,7 @@
           "image-name" : "02-Paper 2.png",
           "name" : "Napkin",
           "position" : {
-            "scale" : 1,
+            "scale" : 0.9,
             "translation-in-points" : [
               -2,
               11.5
@@ -47,7 +47,7 @@
           "name" : "Shadow",
           "opacity" : 1,
           "position" : {
-            "scale" : 1,
+            "scale" : 0.9,
             "translation-in-points" : [
               -2,
               11.5
@@ -62,7 +62,9 @@
           "opacity" : 0.5
         },
         {
+          "fill" : "automatic",
           "glass" : true,
+          "hidden" : false,
           "image-name" : "00-Red 2.png",
           "name" : "Red"
         }

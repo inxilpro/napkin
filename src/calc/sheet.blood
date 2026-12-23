@@ -561,3 +561,53 @@ priv fn assignment(toks: Vec<Token>) -> u64 {
     }
     0
 }
+
+/// The sheet as Markdown, for pasting into notes or chat: a code block with each line's
+/// number, a tab, its text, and its answer, the answers lined up with spaces. Lines with
+/// an answer per list value are followed by those answers, numbered `3a`, `3b`, ...
+/// Blank lines at the end are left out.
+pub fn markdown(text: str, rs: Vec<LineResult>) -> str {
+    let lines = text.split("\n")
+    let last = lines.len()
+    while last > 0 && lines[last - 1].trim().is_empty() { last -= 1 }
+    // Rows of (gutter, text, answer).
+    let gutters: Vec<str> = []
+    let texts: Vec<str> = []
+    let answers: Vec<str> = []
+    for i in 0..last {
+        let num = std.text.show(i + 1)
+        gutters.push(num.clone())
+        texts.push(lines[i].clone())
+        let .Some(r) = rs.get_view(i) else { answers.push(""); continue }
+        answers.push(r.answer.clone())
+        for k in 0..r.branches.len() {
+            let g = num.clone()
+            g.push(branch_letters(k))
+            gutters.push(g)
+            texts.push("  ${r.branches[k].label}")
+            answers.push(r.branches[k].answer.clone())
+        }
+    }
+    let width: u64 = 0
+    for k in 0..texts.len() { if !answers[k].is_empty() { width = std.num.max(width, chars(texts[k])) } }
+    let out: str = "```\n"
+    for k in 0..texts.len() {
+        out.push(gutters[k])
+        if !texts[k].is_empty() || !answers[k].is_empty() { out.push("\t") }
+        out.push(texts[k])
+        if !answers[k].is_empty() {
+            for _ in chars(texts[k])..width + 4 { out.push(" ") }
+            out.push(answers[k])
+        }
+        out.push("\n")
+    }
+    out.push("```\n")
+    out
+}
+
+/// How many characters `s` holds (UTF-8 lead bytes), so `×` and `€` count as one.
+priv fn chars(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.byte(i) < 0x80 || s.byte(i) >= 0xC0 { n += 1 } }
+    n
+}

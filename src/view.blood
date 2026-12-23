@@ -52,6 +52,7 @@ priv struct Styles {
     note_hidden: ui.StyleId
     pill: ui.StyleId
     pill_bg: ui.StyleId
+    pill_bg_hot: ui.StyleId
     held_bg: ui.StyleId
     divider: ui.StyleId
     divider_hot: ui.StyleId
@@ -85,7 +86,9 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         // the background color instead while a picture is taken.
         note_hidden: v.style(ui.Style { font: ui.Font.sized(FONT_PT - 3.0, ui.FACE_MONO), color: .Some(rgb(0x1B1D22)) })
         pill: v.style(ui.Style { font, color: .Some(rgb(0x7EE0A0)) })
-        pill_bg: v.style(ui.Style { bg: .Some(ui.Color.srgb(126u8, 224u8, 160u8, 0.16)), radius: 5.0 })
+        pill_bg: v.style(ui.Style { bg: .Some(ui.Color.srgb(126u8, 224u8, 160u8, 0.16)), radius: 5.0, animate: true })
+        // The hovered reference brightens, tying it to the line it lights up.
+        pill_bg_hot: v.style(ui.Style { bg: .Some(ui.Color.srgb(126u8, 224u8, 160u8, 0.32)), radius: 5.0, animate: true })
         // The divider between text and answers brightens under the pointer and while dragged.
         divider: v.style(ui.Style { bg: .Some(rgb(0x262930)), animate: true })
         divider_hot: v.style(ui.Style { bg: .Some(rgb(0x5C6370)), animate: true })
@@ -312,9 +315,9 @@ priv fn draw_tokens(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64,
                 let prev_ref = i > 0 && r.tokens[i - 1].kind is .Reference
                 let row = napkin.edit.row_of(rows, ta)
                 if next_ref && napkin.edit.row_of(rows, start + r.tokens[i + 1].start) == row {
-                    draw_pill_bg(mut v, st, cw, text, rows, ta, start + r.tokens[i + 1].end)
+                    draw_pill_bg(a, mut v, st, cw, text, rows, ta, start + r.tokens[i + 1].end)
                 } else if !(prev_ref && napkin.edit.row_of(rows, start + r.tokens[i - 1].start) == row) {
-                    draw_pill_bg(mut v, st, cw, text, rows, ta, tz)
+                    draw_pill_bg(a, mut v, st, cw, text, rows, ta, tz)
                 }
                 draw_run(mut v, st, st.pill, cw, text, start, end, rows, ta, tz, .None, "")
             } else {
@@ -370,14 +373,14 @@ priv fn draw_run(mut v: ui.View<Msg>, st: Styles, style: ui.StyleId, cw: f32, te
 }
 
 /// The background of a line reference's pill, over `a..z` on one row.
-priv fn draw_pill_bg(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, rows: Vec<u64>, a: u64, z: u64) {
+priv fn draw_pill_bg(app: App, mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, rows: Vec<u64>, a: u64, z: u64) {
     let (r, col) = cell(text, rows, a)
     let width = napkin.edit.scalars(text, a, z)
     v.col("p${a}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if r > 0 { v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: r.to_f32() * LINE_H }) }
         v.row("c", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center }) { mut v =>
             v.spacer("g", .Fixed { pt: x_of(col, cw) - 3.0 }, .Fixed { pt: 1.0 })
-            v.rect("b", ui.Box { w: .Fixed { pt: width.to_f32() * cw + 6.0 }, h: .Fixed { pt: LINE_H - 6.0 }, style: st.pill_bg })
+            v.rect("b", ui.Box { w: .Fixed { pt: width.to_f32() * cw + 6.0 }, h: .Fixed { pt: LINE_H - 6.0 }, style: if app.hover_pill == a { st.pill_bg_hot } else { st.pill_bg } })
         }
     }
 }
