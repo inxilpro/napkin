@@ -46,7 +46,6 @@ priv struct Styles {
     line: ui.StyleId
     number: ui.StyleId
     number_caret: ui.StyleId
-    row: ui.StyleId
     row_hot: ui.StyleId
     held: ui.StyleId
     note: ui.StyleId
@@ -75,8 +74,7 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         number: v.style(ui.Style { font, color: .Some(rgb(0x3A3F48)), animate: true })
         number_caret: v.style(ui.Style { font, color: .Some(rgb(0x6B7280)), animate: true })
         // A hovered reference's line glows faintly, fading in and out.
-        row: v.style(ui.Style { bg: .Some(ui.Color.srgb(126u8, 224u8, 160u8, 0.0)), radius: 6.0, animate: true })
-        row_hot: v.style(ui.Style { bg: .Some(ui.Color.srgb(126u8, 224u8, 160u8, 0.05)), radius: 6.0, animate: true })
+        row_hot: v.style(ui.Style { bg: .Some(ui.Color.srgb(126u8, 224u8, 160u8, 0.05)), fade_enter: true, fade_exit: true })
         // A pressed answer lifts into a pill, ready to drag onto another line.
         held: v.style(ui.Style { font, color: .Some(rgb(0x1B1D22)) })
         held_bg: v.style(ui.Style { bg: .Some(rgb(0x7EE0A0)), radius: 5.0 })
@@ -96,6 +94,7 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
     let answer_w = a.answer_width()
     let text = a.buf.text
     v.stack(EDITOR, ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        draw_hover(a, mut v, st, cols)
         v.col("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: PAD - INSET, top: TOP, right: PAD, bottom: PAD } }) { mut v =>
             let n = a.buf.line_count()
             let start = napkin.edit.nth_line_start(text, a.top)
@@ -118,8 +117,7 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
 priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, answer_w: f32, line: u64, start: u64, end: u64, rows: Vec<u64>) {
     let id = a.buf.line_ids[line]
     let h = rows.len().to_f32() * LINE_H
-    let hot = a.hover_line == line && (a.snap is .Off)
-    v.row("l$id", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: if hot { st.row_hot } else { st.row } }) { mut v =>
+    v.row("l$id", ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
         draw_number(a, mut v, st, line)
         v.row("t", ui.Box { w: .Fill, h: .Fill, gap: GAP }) { mut v =>
             v.stack("x", ui.Box { w: .Fill, h: .Fill, style: st.line }) { mut v =>
@@ -156,6 +154,29 @@ priv fn last_filled(a: App) -> u64 {
     let last: u64 = 0
     for i in 0..a.results.len() { if !(a.results[i].kind is .Blank) { last = i } }
     last
+}
+
+/// A faint band behind the line a hovered reference points at, from one edge of the
+/// window to the other. Keyed by the line's id, so moving between references fades one
+/// band out and the next in.
+priv fn draw_hover(a: App, mut v: ui.View<Msg>, st: Styles, cols: u64) {
+    let target = a.hover_line
+    if target == NONE || target < a.top || target >= a.buf.line_count() { return }
+    let text = a.buf.text
+    let above: u64 = 0
+    let at = napkin.edit.nth_line_start(text, a.top)
+    for _ in a.top..target {
+        let end = napkin.edit.line_end(text, at)
+        above += napkin.edit.wrap(text, at, end, cols, INDENT).len()
+        at = end + 1
+        if above > a.visible { return }
+    }
+    let rows = napkin.edit.wrap(text, at, napkin.edit.line_end(text, at), cols, INDENT).len()
+    let id = a.buf.line_ids[target]
+    v.col("hover", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: TOP + above.to_f32() * LINE_H })
+        v.rect("h$id", ui.Box { w: .Fill, h: .Fixed { pt: rows.to_f32() * LINE_H }, style: st.row_hot })
+    }
 }
 
 /// The line's number, right-aligned in the gutter beside its first row.
@@ -362,6 +383,9 @@ priv fn input(e: ui.InputEvent, cw: f32) -> ui.Reply<Msg> {
         .Down { clicks, .. } => .Send(.Press { x: e.x, y: e.y, clicks, extend: e.mods.shift, cw })
         .Move => .Send(.Drag { x: e.x, y: e.y, cw })
         .Up { .. } => .Send(.Release)
+        .Leave => .Send(.Leave)
+        // A cancelled press (the window lost focus mid-drag) ends like a release.
+        .Cancel => .Send(.Release)
         .Wheel { dy, .. } => .Send(.Wheel { dy })
         _ => .Pass
     }

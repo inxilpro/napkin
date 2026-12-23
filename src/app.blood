@@ -25,6 +25,10 @@ pub struct App {
     /// The line a hovered reference (`line 3`) points at, which the view highlights, or
     /// `NONE`.
     pub hover_line: u64 = NONE
+    /// Where the pointer last was over the editor, and whether it is still there.
+    pub pointer_x: f32 = 0.0
+    pub pointer_y: f32 = 0.0
+    pub pointer_in: bool = false
     /// The width of one character, from the last frame drawn (input events carry it).
     pub cw: f32 = 9.0
     /// Wheel movement not yet turned into whole lines.
@@ -70,6 +74,8 @@ pub enum Msg {
     Press { x: f32, y: f32, clicks: u32, extend: bool, cw: f32 }
     /// The pointer moved.
     Drag { x: f32, y: f32, cw: f32 }
+    /// The pointer left the editor (or the window).
+    Leave
     /// The `Copied` note has shown long enough.
     Uncopied
     Release
@@ -139,8 +145,6 @@ pub fn App.recalculate(mut a: App) needs { std.sys.Clock, Native } {
     let here = napkin.calc.Here { now: local_now(), utc_offset: utc_offset(), zone_offsets: offsets, clipboard }
     a.results = napkin.calc.calculate_here(a.vocab, a.buf.text, here)
     a.calc_rev = a.buf.rev
-    // References may have been renumbered; the next pointer move finds the new one.
-    a.hover_line = NONE
     a.live = false
     for r in a.results { if r.live { a.live = true } }
 }
@@ -211,28 +215,56 @@ priv fn App.hit(a: App, x: f32, y: f32) -> u64 { a.hit_col(x, y, 0.5) }
 
 /// The line that the reference (`line 3`) under a point refers to, or `NONE`.
 priv fn App.ref_at(a: App, x: f32, y: f32) -> u64 {
-    if x < a.text_left() || x >= a.answer_left() - GAP { return NONE }
-    // The character under the pointer, not the gap nearest it.
-    let at = a.hit_col(x, y, 0.0)
+    // Only the text area: not the gutter, the answers, or the padding around them.
+    if y < TOP || x < a.text_left() - INSET || x >= a.answer_left() - GAP { return NONE }
     let t = a.buf.text
-    let start = napkin.edit.line_start(t, at)
-    let line = napkin.edit.line_of(t, at)
+    let n = a.buf.line_count()
+    // The row under the pointer. Past the last line there is no text, so no reference.
+    let left = ((y - TOP) / LINE_H).to_u64()
+    let line = a.top
+    let rows = a.rows(line)
+    while left >= rows.len() {
+        left -= rows.len()
+        line += 1
+        if line >= n { return NONE }
+        rows = a.rows(line)
+    }
+    // The column under the pointer, which must hold a character of that row: the indent
+    // of a continuation row and the space past a row's end are not text.
+    let fx = (x - a.text_left()) / a.cw
+    if fx < 0.0 { return NONE }
+    let col = fx.to_u64()
+    let lead = if left > 0 { INDENT } else { 0 }
+    let end = napkin.edit.line_end(t, rows[0])
+    let row_end = if left + 1 < rows.len() { rows[left + 1] } else { end }
+    if col < lead || col >= lead + napkin.edit.scalars(t, rows[left], row_end) { return NONE }
+    let at = napkin.edit.offset_in_row(t, rows, end, INDENT, left, col)
+    let start = rows[0]
     let .Some(r) = a.results.get_view(line) else { return NONE }
-    for i in 0..r.tokens.len() {
-        let k = r.tokens[i]
-        if !(k.kind is .Reference) || at < start + k.start || at >= start + k.end { continue }
-        // `line` and its number are two tokens; the number is the digit one.
-        let num = if t.byte(start + k.start) >= '0' && t.byte(start + k.start) <= '9' { k }
-            else if i + 1 < r.tokens.len() { r.tokens[i + 1] } else { return NONE }
-        let n: u64 = 0
-        for j in start + num.start..start + num.end {
-            let c = t.byte(j)
-            if c < '0' || c > '9' || n > 1_000_000 { return NONE }
-            n = n * 10 + (c - '0').to_u64()
+    // A reference is two tokens, `line` and its number; the space between them is part of
+    // it, so the highlight does not flicker off between the two.
+    for i in 1..r.tokens.len() {
+        let word = r.tokens[i - 1]
+        let num = r.tokens[i]
+        if !(word.kind is .Reference) || !(num.kind is .Reference) { continue }
+        if at < start + word.start || at >= start + num.end { continue }
+        let k: u64 = 0
+        for p in start + num.start..start + num.end {
+            let c = t.byte(p)
+            if c < '0' || c > '9' || k > 1_000_000 { return NONE }
+            k = k * 10 + (c - '0').to_u64()
         }
-        return if n >= 1 && n <= a.buf.line_count() { n - 1 } else { NONE }
+        return if k >= 1 && k <= n { k - 1 } else { NONE }
     }
     NONE
+}
+
+/// The line to highlight for the reference under the pointer, given everything that can
+/// move text under a still pointer (typing, scrolling, resizing) or make hover meaningless
+/// (pressing, dragging, a picture being taken).
+priv fn App.hover_ref(a: App) -> u64 {
+    if !a.pointer_in || a.pressing || a.resizing || a.dragging != NONE || !(a.snap is .Off) { return NONE }
+    a.ref_at(a.pointer_x, a.pointer_y)
 }
 
 /// The text offset at a point; `bias` 0.5 rounds to the nearest gap between characters,
@@ -317,6 +349,21 @@ pub fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 }
 
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native, std.sys.Fs, std.sys.Clock } {
+    match msg {
+        .Drag { x, y, .. } | .Press { x, y, .. } => {
+            a.pointer_x = x
+            a.pointer_y = y
+            a.pointer_in = true
+        }
+        .Leave => a.pointer_in = false
+        _ => {}
+    }
+    handle(mut a, move msg, mut cmds)
+    // After every message, since text can move under a pointer that has not moved.
+    a.hover_line = a.hover_ref()
+}
+
+priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native, std.sys.Fs, std.sys.Clock } {
     let typing = match msg {
         .Text { .. } => true
         .Key { key, mods, .. } => !mods.cmd && !mods.opt && (key is .Space || key is .Backspace)
@@ -387,6 +434,13 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
             a.pressing = true
         }
         .Uncopied => { a.copied = NONE; return }
+        .Leave => {
+            if a.over_divider {
+                a.over_divider = false
+                let _ = Native.set_cursor(0)
+            }
+            return
+        }
         .Release => {
             a.pressing = false
             if a.resizing {
@@ -425,10 +479,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
                 a.drop_at = if x >= a.answer_left() { NONE } else { a.hit(x, y) }
                 return
             }
-            if !a.pressing {
-                a.hover_line = a.ref_at(x, y)
-                return
-            }
+            if !a.pressing { return }
             a.buf.move_to(a.hit(x, y), true)
         }
         .Text { text } => {
