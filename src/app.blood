@@ -23,13 +23,25 @@ pub struct App {
     /// Cmd-Shift-C asked for a picture of the sheet: frames hide the caret and selection
     /// while this is set, and the run loop copies the first one drawn that way.
     pub snap: Snap = .Off
-    /// Window height in points, to map the picture's rows to pixels.
+    /// Window size in points: height maps the picture's rows to pixels, width places the
+    /// answer column for clicks.
     pub win_h: f32 = 0.0
+    pub win_w: f32 = 760.0
+    /// The line whose answer is being pressed or dragged, or `NONE`. Releasing it on the
+    /// answer copies it; dropping it on text inserts a reference (`line 3`).
+    pub dragging: u64 = NONE
+    /// Where a dragged answer would drop, once the pointer has left the answer column.
+    pub drop_line: u64 = NONE
+    pub drop_col: u64 = 0
+    /// The id of the line whose answer was just copied, which reads `Copied` for a moment.
+    pub copied: u64 = NONE
     pub saved_rev: u64 = 0
     pub path: str = ""
 }
 
 /// Where a Cmd-Shift-C picture is: asked for, then drawn without the caret, then copied.
+pub const NONE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
 @derive(Copy, Eq)
 pub enum Snap { Off, Asked, Drawn }
 
@@ -39,7 +51,12 @@ pub enum Msg {
     Text { text: str }
     /// A press at a line and column; `clicks` counts double and triple clicks.
     Press { line: u64, col: u64, clicks: u32, extend: bool }
-    Drag { line: u64, col: u64 }
+    /// The pointer moved; `answer` is true over the answer column.
+    Drag { line: u64, col: u64, answer: bool }
+    /// A press on a line's answer.
+    PressAnswer { line: u64 }
+    /// The `Copied` note has shown long enough.
+    Uncopied
     Release
     Wheel { dy: f32 }
     Blink
@@ -71,7 +88,7 @@ priv const WELCOME: str = """
     """
 
 /// Loads the sheet saved at quit, or the welcome sheet on first launch.
-pub fn App.load() -> App needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn App.load() -> App needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native } {
     let path = sheet_path()
     let text = std.sys.Fs.read_text(path) ?? WELCOME
     let app = App { vocab: napkin.calc.Vocab.standard(), buf: napkin.edit.Buffer.new(text), path }
@@ -86,9 +103,15 @@ priv fn sheet_path() -> str needs { std.sys.Env } {
     "$home/Library/Application Support/Napkin/Sheet.txt"
 }
 
-pub fn App.recalculate(mut a: App) needs { std.sys.Clock } {
+pub fn App.recalculate(mut a: App) needs { std.sys.Clock, Native } {
     if a.calc_rev == a.buf.rev { return }
-    a.results = napkin.calc.calculate(a.vocab, a.buf.text, local_now())
+    let offsets: Vec<f64> = []
+    for z in a.vocab.zones {
+        let off = if z.iana.is_empty() { std.i64.MIN } else { Native.zone_offset(std.bytes.of_str(z.iana)) }
+        offsets.push(if off == std.i64.MIN { std.f64.NAN } else { off.to_f64() })
+    }
+    let here = napkin.calc.Here { now: local_now(), utc_offset: utc_offset(), zone_offsets: offsets }
+    a.results = napkin.calc.calculate_here(a.vocab, a.buf.text, here)
     a.calc_rev = a.buf.rev
     a.live = false
     for r in a.results { if r.live { a.live = true } }
@@ -100,6 +123,11 @@ priv fn local_now() -> f64 needs { std.sys.Clock } {
     let offset = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => return -1.0 }
     let mins = (std.time.wall_ns() / 1_000_000_000 + offset) / 60
     mins.to_f64() * 60.0
+}
+
+priv fn utc_offset() -> f64 needs { std.sys.Clock } {
+    let offset = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => return std.f64.NAN }
+    offset.to_f64()
 }
 
 /// Scrolls so the caret's line is on screen.
@@ -129,11 +157,19 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
         .Key { key, mods } => !mods.cmd && !mods.opt && (key is .Space || key is .Backspace)
         _ => false
     }
+    // Undo restores the line ids with the text, so only other edits renumber references.
+    let undoing = match msg {
+        .Key { key: .Char { ch }, mods } => mods.cmd && ch == 'z'
+        _ => false
+    }
+    let ids = a.buf.line_ids.clone()
+    let rev = a.buf.rev
     match move msg {
         .Window { info } => {
             if info.focused && !a.focused { cmds.focus(ui.key(EDITOR)) }
             a.focused = info.focused
             a.win_h = info.h
+            a.win_w = info.w
             a.visible = std.num.max(1, ((info.h - TOP - PAD) / LINE_H).to_u64())
             if a.top > a.max_top() { a.top = a.max_top() }
             return
@@ -166,13 +202,44 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
             a.buf.goal_col = napkin.edit.NO_GOAL
             a.pressing = true
         }
-        .Release => { a.pressing = false; return }
-        .Drag { line, col } => {
+        .Uncopied => { a.copied = NONE; return }
+        .PressAnswer { line } => {
+            if a.results.get_view(line) is .Some(r) && !r.answer.is_empty() {
+                a.dragging = line
+                a.drop_line = NONE
+            }
+            return
+        }
+        .Release => {
+            a.pressing = false
+            if a.dragging == NONE { return }
+            let from = a.dragging
+            a.dragging = NONE
+            let to = a.drop_line
+            a.drop_line = NONE
+            if to == NONE || to == from || to >= a.buf.line_count() {
+                copy(a.results[from].answer.clone())
+                a.copied = a.buf.line_ids[from]
+                cmds.after(std.time.millis(1200), .Uncopied)
+                return
+            }
+            a.drop_reference(from, to, a.drop_col)
+        }
+        .Drag { line, col, answer } => {
+            if a.dragging != NONE {
+                // Back over the answers, a release copies instead of dropping.
+                if answer { a.drop_line = NONE; return }
+                a.drop_line = std.num.min(line, a.buf.line_count() - 1)
+                a.drop_col = col
+                return
+            }
             if !a.pressing { return }
             let at = a.buf.offset_at(std.num.min(line, a.buf.line_count() - 1), col)
             a.buf.move_to(at, true)
         }
-        .Text { text } => a.buf.insert(text)
+        .Text { text } => {
+            if !a.carry_down(text) { a.buf.insert(text) }
+        }
         .Key { key, mods } => {
             let plain = !mods.shift && !mods.cmd && !mods.opt
             if !a.suggest.is_empty() && plain && (key is .Tab || key is .Right) {
@@ -184,12 +251,43 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
     }
     a.caret_on = true
     a.reveal_caret()
+    if a.buf.rev != rev && !undoing { a.buf.renumber_refs(ids) }
     if a.buf.rev != a.calc_rev {
         a.recalculate()
         cmds.after(std.time.millis(400), .Save)
     }
     // Suggest only while typing: a click, arrow, Escape or accepted suggestion clears it.
     a.suggest = if typing { a.suggestion() } else { "" }
+}
+
+/// Typing an operator at the start of an empty line, under a line with an answer, brings
+/// that answer down: `+` becomes `line 3 + `.
+priv fn App.carry_down(mut a: App, text: str) -> bool {
+    let ops: [str; 6] = ["+", "*", "/", "×", "÷", "^"]
+    let is_op = false
+    for o in ops { if text == o { is_op = true } }
+    let c = a.buf.caret
+    if !is_op || a.buf.has_selection() || napkin.edit.line_start(a.buf.text, c) != c || napkin.edit.line_end(a.buf.text, c) != c { return false }
+    let line = napkin.edit.line_of(a.buf.text, c)
+    if line == 0 { return false }
+    let .Some(above) = a.results.get_view(line - 1) else { return false }
+    if above.answer.is_empty() { return false }
+    a.buf.insert("line $line $text ")
+    true
+}
+
+/// Inserts a reference to line `from`'s answer at line `to`, column `col`, with spaces
+/// around it where it would touch other text.
+priv fn App.drop_reference(mut a: App, from: u64, to: u64, col: u64) {
+    let at = a.buf.offset_at(to, col)
+    let t = a.buf.text
+    let s: str = ""
+    if at > 0 && t.byte(at - 1) != ' ' && t.byte(at - 1) != '\n' { s.push(" ") }
+    s.push("line ")
+    std.text.push_u64(mut s, from + 1)
+    if at < t.len() && t.byte(at) != ' ' && t.byte(at) != '\n' { s.push(" ") }
+    a.buf.move_to(at, false)
+    a.buf.insert(s)
 }
 
 /// A variable name to finish, when the caret ends its line (so the suggestion never covers

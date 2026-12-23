@@ -12,6 +12,9 @@ pub struct LineResult {
     pub assigned: bool = false
     /// The variable's name as written, when the line assigned one.
     pub name: str = ""
+    /// Why a line that looks like a calculation has no answer (`can't add km and kg`), or
+    /// empty.
+    pub note: str = ""
     /// The answer reads the clock (`now`), so it goes stale as time passes.
     pub live: bool = false
 }
@@ -19,16 +22,34 @@ pub struct LineResult {
 /// Evaluates every line of `text` from the top, the way the answer column shows it. `now`
 /// is the local time in seconds since 1970-01-01 00:00 local (negative when unknown), for
 /// `now`, `noon` and `today`.
-pub fn calculate(v: Vocab, text: str, now: f64) -> Vec<LineResult> {
+pub fn calculate(v: Vocab, text: str, now: f64) -> Vec<LineResult> { calculate_here(v, text, Here { now }) }
+
+/// Where and when a sheet is calculated.
+pub struct Here {
+    /// Local seconds since 1970-01-01 00:00 local; negative when unknown.
+    pub now: f64 = -1.0
+    /// Seconds the local time is east of UTC; not a number when unknown.
+    pub utc_offset: f64 = std.f64.NAN
+    /// The current UTC offset of each zone in `Vocab.zones` that has an `iana` name (others
+    /// are ignored); not a number when unknown.
+    pub zone_offsets: Vec<f64> = []
+}
+
+pub fn calculate_here(v: Vocab, text: str, here: Here) -> Vec<LineResult> {
     let out: Vec<LineResult> = []
     let scope = Scope.new()
+    let now = here.now
+    scope.utc_offset = here.utc_offset
+    scope.zone_offsets = here.zone_offsets.clone()
     if now >= 0.0 {
         scope.now = std.f64.rem_euclid(now, 86400.0)
         scope.today = std.f64.floor(now / 86400.0)
     }
     let lines = text.split("\n")
     for line in lines {
-        out.push(calculate_line(v, mut scope, line))
+        let r = calculate_line(v, mut scope, line)
+        scope.lines.push(r.value)
+        out.push(r)
     }
     out
 }
@@ -45,9 +66,17 @@ pub fn calculate_line(v: Vocab, mut scope: Scope, line: str) -> LineResult {
     let assign = assignment(toks)
     let from = if assign > 0 { assign + 1 } else { 0 }
     let terms = classify(v, scope, line, mut toks, from)
-    let value = evaluate(v, terms)
+    let value = evaluate(v, terms.clone())
     let r = LineResult { kind, tokens: toks, value, live: reads_now(scope, line) }
-    let .Some(x) = value else { return r }
+    let .Some(x) = value else {
+        r.note = explain(v, terms)
+        return r
+    }
+    if !std.f64.is_finite(x.n) {
+        r.value = .None
+        r.note = if line.contains("/") || line.contains("÷") { "divide by zero" } else { "no finite answer" }
+        return r
+    }
     if assign > 0 {
         for i in 0..assign { r.tokens[i].kind = .Variable }
         let name: str = ""
@@ -77,7 +106,7 @@ priv fn reads_now(scope: Scope, line: str) -> bool {
     let lower = ascii_lower(line)
     for word in ["now", "current time", "noon", "midday", "midnight", "today", "tomorrow", "yesterday",
         "day", "ago", "later", "until", "till", "since", "jan", "feb", "mar", "apr", "may", "jun", "jul",
-        "aug", "sep", "oct", "nov", "dec"] {
+        "aug", "sep", "oct", "nov", "dec", "time in"] {
         if lower.contains(word) { return true }
     }
     for name in scope.live { if lower.contains(name) { return true } }

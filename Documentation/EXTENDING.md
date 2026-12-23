@@ -37,6 +37,9 @@ including multi-word ones. A unit's factor converts it to its dimension's base u
 kilogram, second, byte, kelvin, litre, square metre, radian). Phrases match case-insensitively
 unless they start with `=`, as in `=K` (kelvin) versus `k` (thousand).
 
+Time zones are rows too: `v.zone("Lisbon", "lisbon", "Europe/Lisbon")` follows the Mac's time
+zone database, and `v.fixed_zone("NZST", "nzst", 12.0)` is a fixed offset in hours.
+
 ## Add a function
 
 Add a variant to `Func`, a `v.words(...)` row for its names, and one arm in `apply_func`, all in

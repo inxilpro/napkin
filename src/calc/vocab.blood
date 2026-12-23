@@ -54,6 +54,18 @@ pub enum Meaning {
     What
     /// A unit per unit in one word (`mph`).
     Rate(u32, u32)
+    /// `in hex`, `in binary`, `in octal`, `in decimal`: the base to show a whole number in.
+    Radix(f64)
+    /// A time zone, by its index in `Vocab.zones`: `3pm PST`, `now in Tokyo`.
+    Zone(u32)
+    /// `unix 1735000000`, `today as unix`: seconds since 1970-01-01 UTC.
+    Unix
+    /// `date` in `1735000000 as date`.
+    DateWord
+    /// `time in` before a zone: `time in Tokyo` is now there.
+    TimeIn
+    /// `line 3`: the answer on line 3 (counting from 1), which must be above.
+    Line
     /// A power after a number: `5 squared`, `2 cubed`.
     Power(f64)
     /// A month name (1-12), which makes a date beside a number (`Dec 25`).
@@ -86,12 +98,23 @@ pub struct Vocab {
     pub rereads: Vec<Reread> = []
     /// The unit of times of day (`2:47 pm`), in seconds since midnight.
     pub clock: u32 = NO_UNIT
-    /// The unit of dates, in days since 1970-01-01.
+    /// The unit of dates, in days since 1970-01-01. A fraction is the time of day.
     pub date: u32 = NO_UNIT
+    pub zones: Vec<ZoneDef> = []
     /// The longest phrase, in words.
     pub max_words: u64
     /// Decimal places answers show (numbers below 1 keep two significant digits).
     pub decimals: u8 = 2
+}
+
+/// A time zone. Abbreviations have a fixed offset; places and `ET` follow the Mac's time
+/// zone database (`iana`), which the app reads for the current offset.
+pub struct ZoneDef {
+    /// How answers name it: `Tokyo`, `PST`.
+    pub label: str
+    pub iana: str = ""
+    /// Seconds east of UTC for a fixed zone; not a number for one with an `iana` name.
+    pub fixed: f64 = std.f64.NAN
 }
 
 /// `from` reads as `to` beside a value in `to`'s dimension: `m` is minutes in `4h 54m`.
@@ -127,6 +150,61 @@ pub fn Vocab.standard() -> Vocab {
     v.words("e", .Constant(std.f64.E))
     v.words("half, a half", .Constant(0.5))
     v.words("squared", .Power(2.0))
+    v.words("hex, hexadecimal", .Radix(16.0))
+    v.words("binary", .Radix(2.0))
+    v.words("octal", .Radix(8.0))
+    v.words("decimal", .Radix(10.0))
+    v.words("xor", .Op('X'))
+    v.words("line", .Line)
+    v.words("unix, unix time, unix timestamp, epoch", .Unix)
+    v.words("date, datetime", .DateWord)
+    v.words("time in, the time in", .TimeIn)
+
+    // Time zones. Abbreviations are fixed; `IST` is India and `CST` the US.
+    v.fixed_zone("UTC", "utc, gmt", 0.0)
+    v.fixed_zone("EST", "est", -5.0)
+    v.fixed_zone("EDT", "edt", -4.0)
+    v.fixed_zone("CST", "cst", -6.0)
+    v.fixed_zone("CDT", "cdt", -5.0)
+    v.fixed_zone("MST", "mst", -7.0)
+    v.fixed_zone("MDT", "mdt", -6.0)
+    v.fixed_zone("PST", "pst", -8.0)
+    v.fixed_zone("PDT", "pdt", -7.0)
+    v.fixed_zone("BST", "bst", 1.0)
+    v.fixed_zone("CET", "cet", 1.0)
+    v.fixed_zone("CEST", "cest", 2.0)
+    v.fixed_zone("IST", "ist", 5.5)
+    v.fixed_zone("JST", "jst", 9.0)
+    v.fixed_zone("AEST", "aest", 10.0)
+    v.fixed_zone("AEDT", "aedt", 11.0)
+    v.zone("ET", "=ET, eastern, eastern time", "America/New_York")
+    v.zone("CT", "=CT, central time", "America/Chicago")
+    v.zone("MT", "=MT, mountain time", "America/Denver")
+    v.zone("PT", "=PT, pacific time", "America/Los_Angeles")
+    v.zone("New York", "new york, nyc, =NY, boston, miami, atlanta", "America/New_York")
+    v.zone("Chicago", "chicago, dallas, houston", "America/Chicago")
+    v.zone("Denver", "denver", "America/Denver")
+    v.zone("Phoenix", "phoenix", "America/Phoenix")
+    v.zone("Los Angeles", "los angeles, =LA, san francisco, =SF, seattle", "America/Los_Angeles")
+    v.zone("Toronto", "toronto, montreal", "America/Toronto")
+    v.zone("Vancouver", "vancouver", "America/Vancouver")
+    v.zone("Mexico City", "mexico city", "America/Mexico_City")
+    v.zone("São Paulo", "sao paulo, são paulo", "America/Sao_Paulo")
+    v.zone("London", "london, =UK, dublin, lisbon", "Europe/London")
+    v.zone("Paris", "paris, france, brussels, amsterdam", "Europe/Paris")
+    v.zone("Berlin", "berlin, germany, rome, madrid, stockholm, vienna, zurich, prague, warsaw", "Europe/Berlin")
+    v.zone("Athens", "athens, helsinki, kyiv", "Europe/Athens")
+    v.zone("Istanbul", "istanbul", "Europe/Istanbul")
+    v.zone("Moscow", "moscow", "Europe/Moscow")
+    v.zone("Dubai", "dubai", "Asia/Dubai")
+    v.zone("India", "india, mumbai, delhi, bangalore", "Asia/Kolkata")
+    v.zone("Singapore", "singapore", "Asia/Singapore")
+    v.zone("Hong Kong", "hong kong", "Asia/Hong_Kong")
+    v.zone("Beijing", "beijing, shanghai, china", "Asia/Shanghai")
+    v.zone("Seoul", "seoul", "Asia/Seoul")
+    v.zone("Tokyo", "tokyo, japan", "Asia/Tokyo")
+    v.zone("Sydney", "sydney, melbourne", "Australia/Sydney")
+    v.zone("Auckland", "auckland, new zealand", "Pacific/Auckland")
     v.words("cubed", .Power(3.0))
     v.words("a quarter, quarter", .Constant(0.25))
     v.words("is, are, was, equals", .Is)
@@ -319,6 +397,18 @@ pub fn Vocab.reread(v: Vocab, unit: u32, dim: Dim) -> u32 {
     if v.dim(unit) == dim { return unit }
     for r in v.rereads { if r.from == unit && v.dim(r.to) == dim { return r.to } }
     unit
+}
+
+pub fn Vocab.zone(mut v: Vocab, label: str, names: str, iana: str) {
+    let id = v.zones.len().to_u32()
+    v.zones.push(ZoneDef { label: label.clone(), iana: iana.clone() })
+    v.words(names, .Zone(id))
+}
+
+pub fn Vocab.fixed_zone(mut v: Vocab, label: str, names: str, hours: f64) {
+    let id = v.zones.len().to_u32()
+    v.zones.push(ZoneDef { label: label.clone(), fixed: hours * 3600.0 })
+    v.words(names, .Zone(id))
 }
 
 /// Registers words for a rate: `v.rate("mph", "mi", "h")`.

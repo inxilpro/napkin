@@ -10,14 +10,24 @@ pub struct Value {
     pub span: bool = false
     /// The unit a rate is per (`$25/h` has unit `$` and per `h`), or `NO_UNIT`.
     pub per: u32 = NO_UNIT
+    /// The base a whole number reads in after `in hex` (16), `in binary` (2) or `in octal`
+    /// (8); 0 reads as usual.
+    pub radix: u8 = 0
+    /// A date that has a time of day (`unix 1735000000`), so it shows one.
+    pub timed: bool = false
+    /// A time or date shown in this zone (`3pm in Tokyo`), by its index in `Vocab.zones`;
+    /// `NO_ZONE` is local.
+    pub zone: u32 = NO_ZONE
 }
+
+pub const NO_ZONE: u32 = 0xFFFF_FFFF
 
 pub fn Value.num(n: f64) -> Value { Value { n } }
 
-pub fn Value.with_n(x: Value, n: f64) -> Value { Value { n, unit: x.unit, pct: x.pct, span: x.span, per: x.per } }
+pub fn Value.with_n(x: Value, n: f64) -> Value { Value { n, unit: x.unit, pct: x.pct, span: x.span, per: x.per, timed: x.timed, zone: x.zone } }
 
 /// A plain number: no unit, rate or percentage.
-priv fn Value.plain(x: Value) -> bool { x.unit == NO_UNIT && x.per == NO_UNIT && !x.pct }
+pub fn Value.plain(x: Value) -> bool { x.unit == NO_UNIT && x.per == NO_UNIT && !x.pct }
 
 pub fn Vocab.dim(v: Vocab, unit: u32) -> Dim { v.units[unit.to_u64()].dim }
 
@@ -80,14 +90,14 @@ priv fn Vocab.add_clock(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value
     let a_clock = v.dim(a.unit) is .Clock
     let b_clock = v.dim(b.unit) is .Clock
     if a_clock && b_clock {
-        if sign > 0.0 { return .None }
+        if sign > 0.0 || a.zone != b.zone { return .None }
         return .Some(Value { n: (a.n - b.n).abs(), unit: v.unit_symbol("s"), span: true })
     }
     if b_clock && sign < 0.0 { return .None }
     let (clock, span) = if a_clock { (a, b) } else { (b, a) }
     if span.unit == NO_UNIT { return .None }
     let secs = v.convert(span, v.unit_symbol("s"))?
-    .Some(Value { n: std.f64.rem_euclid(clock.n + sign * secs.n, 86400.0), unit: v.clock })
+    .Some(clock.with_n(clock.n + sign * secs.n))
 }
 
 /// Dates: `Dec 25 - today` is the days between them, and `today + 3 weeks` or
@@ -97,21 +107,27 @@ priv fn Vocab.add_date(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value>
     let a_date = v.dim(a.unit) is .Date
     let b_date = v.dim(b.unit) is .Date
     if a_date && b_date {
-        if sign > 0.0 { return .None }
+        if sign > 0.0 || a.zone != b.zone { return .None }
+        if a.timed || b.timed { return .Some(Value { n: (a.n - b.n) * 86400.0, unit: v.unit_symbol("s"), span: true }) }
         return .Some(Value { n: a.n - b.n, unit: v.unit_symbol("days"), span: true })
     }
     if b_date && sign < 0.0 { return .None }
     let (date, span) = if a_date { (a, b) } else { (b, a) }
     if span.pct || span.per != NO_UNIT || !(v.dim(span.unit) is .Time) { return .None }
+    // A date with a time of day moves by any duration.
+    if date.timed {
+        let secs = span.n * v.units[span.unit.to_u64()].factor
+        return .Some(date.with_n(date.n + sign * secs / 86400.0))
+    }
     let sym = v.units[span.unit.to_u64()].symbol
     let whole = span.n == std.f64.floor(span.n)
     if whole && (sym == "months" || sym == "years") {
         let months = if sym == "years" { span.n * 12.0 } else { span.n }
-        return .Some(Value { n: add_months(date.n, sign * months), unit: v.date })
+        return .Some(date.with_n(add_months(date.n, sign * months)))
     }
     let days = span.n * v.units[span.unit.to_u64()].factor / 86400.0
     if (days - std.f64.round(days)).abs() > 0.000001 { return .None }
-    .Some(Value { n: date.n + sign * std.f64.round(days), unit: v.date })
+    .Some(date.with_n(date.n + sign * std.f64.round(days)))
 }
 
 /// Times of day and dates only add and subtract.
@@ -181,6 +197,26 @@ pub fn Vocab.modulo(v: Vocab, a: Value, b: Value) -> Option<Value> {
     }
     .Some(a.with_n(std.f64.rem_euclid(a.n, b.n)))
 }
+
+/// Bitwise `&`, `|`, `xor` (`X`) and shifts (`<`, `>`) on whole numbers from 0 to 2^53.
+pub fn Vocab.bits(v: Vocab, op: u8, a: Value, b: Value) -> Option<Value> {
+    let _ = v
+    if !a.plain() || !b.plain() || !whole_bits(a.n) || !whole_bits(b.n) { return .None }
+    let x = a.n.to_u64()
+    let y = b.n.to_u64()
+    let r: u64 = if op == '&' { x & y }
+        else if op == '|' { x | y }
+        else if op == 'X' { x ^ y }
+        else {
+            if y > 52 { return .None }
+            if op == '<' { x << y } else { x >> y }
+        }
+    let n = r.to_f64()
+    if n > 9007199254740992.0 { return .None }
+    .Some(Value.num(n))
+}
+
+priv fn whole_bits(n: f64) -> bool { n >= 0.0 && n <= 9007199254740992.0 && n == std.f64.floor(n) }
 
 pub fn Vocab.pow(v: Vocab, a: Value, b: Value) -> Option<Value> {
     let _ = v

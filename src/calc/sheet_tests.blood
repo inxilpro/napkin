@@ -116,7 +116,7 @@ test "times of day" {
     assert answer("2:47p") == "2:47 pm"
     assert answer("10 p.m.") == "10:00 pm"
     assert answer("noon") == "12:00 pm"
-    assert answer("midnight") == "12:00 am"
+    assert answer("midnight") == "12:00 am tomorrow"
     assert answer("noon - 9am") == "3 hr"
     assert answer("2:47pm - 5pm") == "2 hr 13 min"
     assert answer("3 p") == "3"
@@ -124,7 +124,7 @@ test "times of day" {
     assert answers("blood release = 2:47PM\nhours since blood release = now - blood release") == "2:47 pm | 1 hr 18 min"
     assert answer("5pm - 9:30am") == "7 hr 30 min"
     assert answer("2:47pm + 1h 15m") == "4:02 pm"
-    assert answer("11pm + 3 hours") == "2:00 am"
+    assert answer("11pm + 3 hours") == "2:00 am tomorrow"
     assert answer("3pm - 2:47pm in min") == "13 min"
     assert answer("ratio 3:2") == "2"
     assert answer("3:75 pm") == "75"
@@ -141,7 +141,7 @@ test "noon and midnight mean their nearest occurrence" {
     // Noon is ahead at 11 am and behind at 1 pm.
     assert at(11.0 * 3600.0, "noon - now") == "1 hr"
     assert at(13.0 * 3600.0, "now - noon") == "1 hr"
-    assert at(23.0 * 3600.0, "midnight") == "12:00 am"
+    assert at(23.0 * 3600.0, "midnight") == "12:00 am tomorrow"
 }
 
 priv fn suggest(sheet: str, before: str) -> str {
@@ -319,4 +319,71 @@ test "date arithmetic" {
     assert answer("in 2024 we spent 500") == "500"
     assert answer("today + 3 hours") == ""
     assert answer("today * 2") == ""
+}
+
+test "programmer numbers" {
+    assert answer("0xFF + 1") == "256"
+    assert answer("255 in hex") == "0xFF"
+    assert answer("10 in binary") == "0b1010"
+    assert answer("8 in octal") == "0o10"
+    assert answer("-255 in hex") == "-0xFF"
+    assert answer("12 & 10") == "8"
+    assert answer("12 | 10") == "14"
+    assert answer("12 xor 10") == "6"
+    assert answer("1 << 2 + 1") == "8"
+    assert answer("2.5 in hex") == ""
+    assert answer("0xFG") == ""
+    assert answer("1 < 2") == ""
+}
+
+test "line references" {
+    assert answers("10\n20\nline 1 + line 2\nline 3 * 2") == "10 | 20 | 30 | 60"
+    assert answers("# total\nline 1\nline 5") == " |  | "
+    assert answer("the line is long") == ""
+}
+
+priv fn note(text: str) -> str {
+    let rs = calculate(Vocab.standard(), text, 20810.0 * 86400.0 + 57900.0)
+    rs[rs.len() - 1].note.clone()
+}
+
+test "a blank answer says why" {
+    assert note("5 km + 2 kg") == "can't add km and kg"
+    assert note("today * 2") == "can't multiply a date and a number"
+    assert note("1/0") == "divide by zero"
+    assert note("1,5") == "ambiguous number"
+    assert note("next week") == "which day?"
+    assert note("# a\nline 1") == "that line has no answer"
+    assert note("line 9") == "no such line above"
+    assert note("no numbers here") == ""
+}
+
+/// Calculates in New York (UTC-5) on Dec 23, 2026 at 4:05 pm, where Tokyo is UTC+9.
+priv fn zoned(text: str) -> str {
+    let v = Vocab.standard()
+    let offs: Vec<f64> = []
+    for d in v.zones { offs.push(if d.iana == "Asia/Tokyo" { 32400.0 } else { std.f64.NAN }) }
+    let rs = calculate_here(v, text, Here { now: 20810.0 * 86400.0 + 57900.0, utc_offset: -18000.0, zone_offsets: offs })
+    rs[0].answer.clone()
+}
+
+test "time zones" {
+    assert zoned("now in Tokyo") == "6:05 am Tokyo tomorrow"
+    assert zoned("time in Tokyo") == "6:05 am Tokyo tomorrow"
+    assert zoned("3pm PST") == "6:00 pm"
+    assert zoned("3pm PST to EST") == "6:00 pm EST"
+    assert zoned("noon EST in IST") == "10:30 pm IST"
+    assert zoned("3pm Tokyo - 3pm") == "14 hr"
+    // Without the Mac's zone database, places have no offset.
+    assert zoned("3pm in Berlin") == ""
+    assert answer("3pm PST") == ""
+}
+
+test "unix timestamps only when asked for" {
+    assert zoned("1735000000") == "1,735,000,000"
+    assert zoned("1735000000 as date") == "Dec 23, 2024 7:26:40 pm"
+    assert zoned("unix 1735000000000") == "Dec 23, 2024 7:26:40 pm"
+    assert zoned("unix 1735000000 + 3 hours") == "Dec 23, 2024 10:26:40 pm"
+    assert zoned("today as unix") == "1798002000"
+    assert zoned("now as unix") == "1798059900"
 }

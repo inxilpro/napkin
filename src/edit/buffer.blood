@@ -90,15 +90,20 @@ priv fn Buffer.replace(mut b: Buffer, a: u64, z: u64, s: str, typed: bool) {
     let line = line_of(b.text, a)
     let removed = std.bytes.count_byte(b.text[a..z], '\n')
     let added = std.bytes.count_byte(s, '\n')
+    // At the start of a line, the lines that move keep their ids: Enter there opens a new
+    // line above, and deleting an empty line keeps the id of the line that moves up.
+    let at_start = a == line_start(b.text, a)
+    let first = if at_start { line } else { line + 1 }
+    let before = at_start && s.ends_with("\n")
     let next: str = ""
     next.push(b.text[0..a])
     next.push(s)
     next.push(b.text[z..])
     b.text = next
-    for _ in 0..removed { let _ = try b.line_ids.remove(line + 1) }
+    for _ in 0..removed { let _ = try b.line_ids.remove(first) }
     for k in 0..added {
         let id = b.fresh_id()
-        let _ = try b.line_ids.insert(line + 1 + k, id)
+        let _ = try b.line_ids.insert(if before { line + k } else { line + 1 + k }, id)
     }
     b.caret = a + s.len()
     b.anchor = b.caret
@@ -308,3 +313,83 @@ priv fn next_boundary(text: str, from: u64) -> u64 {
 priv fn is_word_byte(c: u8) -> bool {
     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ',' || c >= 0x80
 }
+
+// ---- Line references --------------------------------------------------------------------
+
+/// Keeps `line 3` references pointing at the same lines after an edit added or removed
+/// lines: `old_ids` are the line ids before the edit. A reference to a removed line becomes
+/// `line ?`. The rewrite joins the edit's undo step, since undo restores the old text and
+/// ids together.
+pub fn Buffer.renumber_refs(mut b: Buffer, old_ids: Vec<u64>) {
+    if old_ids == b.line_ids { return }
+    let text = b.text
+    let n = text.len()
+    let out: str = ""
+    let caret = b.caret
+    let anchor = b.anchor
+    let changed = false
+    let i: u64 = 0
+    let copied: u64 = 0
+    while i + 6 <= n {
+        let (num_at, num_end) = ref_at(text, i)
+        if num_end == 0 { i += 1; continue }
+        let k = parse_digits(text, num_at, num_end)
+        let to: str = "?"
+        if k >= 1 && k <= old_ids.len() {
+            let id = old_ids[k - 1]
+            for j in 0..b.line_ids.len() {
+                if b.line_ids[j] == id {
+                    to = ""
+                    std.text.push_u64(mut to, j + 1)
+                }
+            }
+        } else {
+            i = num_end
+            continue
+        }
+        if to != text[num_at..num_end] {
+            out.push(text[copied..num_at])
+            out.push(to)
+            let delta = to.len().to_i64() - (num_end - num_at).to_i64()
+            if caret >= num_end { caret = (caret.to_i64() + delta).to_u64() }
+            if anchor >= num_end { anchor = (anchor.to_i64() + delta).to_u64() }
+            copied = num_end
+            changed = true
+        }
+        i = num_end
+    }
+    if !changed { return }
+    out.push(text[copied..])
+    b.text = out
+    b.caret = caret
+    b.anchor = anchor
+    b.rev += 1
+}
+
+/// Where the number of a `line 3` reference at `i` starts and ends; (0, 0) when there is
+/// none. The word must stand alone, case-insensitively.
+priv fn ref_at(text: str, i: u64) -> (u64, u64) {
+    let n = text.len()
+    if i > 0 && is_ref_byte(text.byte(i - 1)) { return (0, 0) }
+    let w: [u8; 4] = ['l', 'i', 'n', 'e']
+    for k in 0..4 { if (text.byte(i + k) | 32) != w[k] { return (0, 0) } }
+    let j = i + 4
+    if j >= n || text.byte(j) != ' ' { return (0, 0) }
+    while j < n && text.byte(j) == ' ' { j += 1 }
+    let d = j
+    while j < n && text.byte(j) >= '0' && text.byte(j) <= '9' { j += 1 }
+    if j == d || (j < n && is_ref_byte(text.byte(j))) { return (0, 0) }
+    (d, j)
+}
+
+
+priv fn parse_digits(text: str, a: u64, z: u64) -> u64 {
+    let k: u64 = 0
+    for i in a..z {
+        if k > 100_000_000 { return 0 }
+        k = k * 10 + (text.byte(i) - '0').to_u64()
+    }
+    k
+}
+
+priv fn is_ref_byte(c: u8) -> bool { (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z') || c == '_' }

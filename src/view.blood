@@ -36,6 +36,11 @@ priv struct Styles {
     ghost: ui.StyleId
     selection: ui.StyleId
     line: ui.StyleId
+    held: ui.StyleId
+    note: ui.StyleId
+    pill: ui.StyleId
+    pill_bg: ui.StyleId
+    held_bg: ui.StyleId
 }
 
 pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
@@ -52,6 +57,13 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         ghost: v.style(ui.Style { font, color: .Some(rgb(0x5C6370)), fade_enter: true, fade_exit: true })
         selection: v.style(ui.Style { bg: .Some(ui.Color.srgb(94u8, 129u8, 172u8, 0.45)), radius: 3.0 })
         line: v.style(ui.Style { clip_children: true })
+        // A pressed answer lifts into a pill, ready to drag onto another line.
+        held: v.style(ui.Style { font, color: .Some(rgb(0x1B1D22)) })
+        held_bg: v.style(ui.Style { bg: .Some(rgb(0x7EE0A0)), radius: 5.0 })
+        // Why a line has no answer, quiet enough to ignore while typing.
+        note: v.style(ui.Style { font: ui.Font.sized(FONT_PT - 3.0, ui.FACE_MONO), color: .Some(rgb(0x4B515C)), fade_enter: true, fade_exit: true })
+        pill: v.style(ui.Style { font, color: .Some(rgb(0x7EE0A0)) })
+        pill_bg: v.style(ui.Style { bg: .Some(ui.Color.srgb(126u8, 224u8, 160u8, 0.16)), radius: 5.0 })
     }
     let bg = v.style(ui.Style { bg: .Some(rgb(0x1B1D22)) })
     v.col(EDITOR, ui.Box { w: .Fill, h: .Fill, style: bg, pad: ui.Insets { left: PAD, top: TOP, right: PAD, bottom: PAD } }) { mut v =>
@@ -64,7 +76,8 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
             continue(line + 1, end + 1)
         }
     }
-    v.on_input { move e => input(e, top, cw) }
+    let answer_x = a.win_w - PAD - ANSWER_W
+    v.on_input { move e => input(e, top, cw, answer_x) }
 }
 
 /// One line: its colored tokens, selection and caret on the left; its answer on the right.
@@ -77,10 +90,22 @@ priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64, s
             draw_tokens(a, mut v, st, cw, line, start, end)
             draw_suggestion(a, mut v, st, cw, start, end)
             draw_caret(a, mut v, st, cw, start, end)
+            draw_drop(a, mut v, st, cw, line, start, end)
         }
         v.row("a", ui.Box { w: .Fixed { pt: ANSWER_W }, h: .Fill, align: .Center, justify: .End }) { mut v =>
-            if a.results.get_view(line) is .Some(r) && !r.answer.is_empty() {
-                v.text("v$id", r.answer, if r.assigned { st.answer_quiet } else { st.answer })
+            if a.copied == id && (a.snap is .Off) {
+                v.text("cp$id", "Copied", st.answer_quiet)
+            } else if a.results.get_view(line) is .Some(r) && !r.answer.is_empty() {
+                if a.dragging == line && (a.snap is .Off) {
+                    // A pressed answer lifts into a pill, ready to drag onto another line.
+                    v.row("h$id", ui.Box { w: .Hug, h: .Fixed { pt: LINE_H - 6.0 }, align: .Center, style: st.held_bg, pad: ui.Insets { left: 6.0, right: 6.0 } }) { mut v =>
+                        v.text("v$id", r.answer, st.held)
+                    }
+                } else {
+                    v.text("v$id", r.answer, if r.assigned { st.answer_quiet } else { st.answer })
+                }
+            } else if a.results.get_view(line) is .Some(r) && !r.note.is_empty() && (a.snap is .Off) {
+                v.text("n$id", r.note, st.note)
             }
         }
     }
@@ -91,9 +116,17 @@ priv fn draw_tokens(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64,
     let text = a.buf.text
     let pos = start
     if a.results.get_view(line) is .Some(r) {
-        for t in r.tokens {
+        for i in 0..r.tokens.len() {
+            let t = r.tokens[i]
             draw_plain(mut v, st, cw, text, start, pos, start + t.start)
-            draw_run(mut v, st, cw, text, start, start + t.start, start + t.end, kind_color(t.kind))
+            if t.kind is .Reference {
+                // The pill spans `line` and its number; the number draws only its text.
+                let next_ref = i + 1 < r.tokens.len() && r.tokens[i + 1].kind is .Reference
+                let bg_z = if next_ref { start + r.tokens[i + 1].end } else { 0 }
+                draw_pill(mut v, st, cw, text, start, start + t.start, start + t.end, bg_z)
+            } else {
+                draw_run(mut v, st, cw, text, start, start + t.start, start + t.end, kind_color(t.kind))
+            }
             pos = start + t.end
         }
     }
@@ -126,6 +159,40 @@ priv fn draw_run(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, line_start
         if at > 0 { v.spacer("g", .Fixed { pt: at.to_f32() * cw }, .Fixed { pt: 1.0 }) }
         // A fixed width: `View.text` would shrink a run to share its row with the others.
         v.text_box("t", run, .Fixed { pt: (width + 1).to_f32() * cw }, .Hug, s)
+    }
+}
+
+/// A line reference (`line 3`) as a pill: its first token draws the pill's background
+/// through `bg_z`, and each token draws its own text.
+priv fn draw_pill(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, line_start: u64, a: u64, z: u64, bg_z: u64) {
+    let at = napkin.edit.scalars(text, line_start, a)
+    let run: str = ""
+    run.push(text[a..z])
+    let width = napkin.edit.scalars(text, a, z)
+    if bg_z > a {
+        let bg_w = napkin.edit.scalars(text, a, bg_z)
+        v.row("p$at", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.spacer("g", .Fixed { pt: std.f32.max(at.to_f32() * cw - 3.0, 0.0) }, .Fixed { pt: 1.0 })
+            v.rect("b", ui.Box { w: .Fixed { pt: bg_w.to_f32() * cw + 6.0 }, h: .Fixed { pt: LINE_H - 6.0 }, style: st.pill_bg })
+        }
+    }
+    v.row("r$at", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        if at > 0 { v.spacer("g", .Fixed { pt: at.to_f32() * cw }, .Fixed { pt: 1.0 }) }
+        v.text_box("t", run, .Fixed { pt: (width + 1).to_f32() * cw }, .Hug, st.pill)
+    }
+}
+
+/// Where a dragged answer would land: a pill at the drop column.
+priv fn draw_drop(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64, start: u64, end: u64) {
+    if a.dragging == NONE || a.drop_line != line || a.dragging == line { return }
+    let col = std.num.min(a.drop_col, napkin.edit.scalars(a.buf.text, start, end))
+    let label: str = "line "
+    std.text.push_u64(mut label, a.dragging + 1)
+    v.row("drop", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        if col > 0 { v.spacer("g", .Fixed { pt: col.to_f32() * cw }, .Fixed { pt: 1.0 }) }
+        v.row("b", ui.Box { w: .Hug, h: .Fixed { pt: LINE_H - 6.0 }, align: .Center, style: st.held_bg, pad: ui.Insets { left: 4.0, right: 4.0 } }) { mut v =>
+            v.text_box("t", label, .Fixed { pt: label.len().to_f32() * cw }, .Hug, st.held)
+        }
     }
 }
 
@@ -169,7 +236,7 @@ priv fn draw_caret(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start: u64,
 
 /// Turns raw input on the editor into messages. Typed characters arrive as `Text`, so plain
 /// character keys pass through; Space, Cmd shortcuts and navigation keys come as `Key`.
-priv fn input(e: ui.InputEvent, top: u64, cw: f32) -> ui.Reply<Msg> {
+priv fn input(e: ui.InputEvent, top: u64, cw: f32, answer_x: f32) -> ui.Reply<Msg> {
     let line = top + (std.f32.max(e.y - TOP, 0.0) / LINE_H).to_u64()
     let col = (std.f32.max(e.x - PAD, 0.0) / cw + 0.5).to_u64()
     match e.kind {
@@ -178,8 +245,9 @@ priv fn input(e: ui.InputEvent, top: u64, cw: f32) -> ui.Reply<Msg> {
             .Send(.Key { key, mods: e.mods })
         }
         .Text { text } => .Send(.Text { text: text.clone() })
-        .Down { clicks, .. } => .Send(.Press { line, col, clicks, extend: e.mods.shift })
-        .Move => .Send(.Drag { line, col })
+        .Down { clicks, .. } => if e.x >= answer_x && clicks == 1 && !e.mods.shift { .Send(.PressAnswer { line }) }
+            else { .Send(.Press { line, col, clicks, extend: e.mods.shift }) }
+        .Move => .Send(.Drag { line, col, answer: e.x >= answer_x })
         .Up { .. } => .Send(.Release)
         .Wheel { dy, .. } => .Send(.Wheel { dy })
         _ => .Pass

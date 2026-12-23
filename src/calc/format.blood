@@ -17,6 +17,10 @@ pub fn Vocab.format(v: Vocab, x: Value) -> str {
 priv fn Vocab.format_amount(v: Vocab, x: Value) -> str {
     let out: str = ""
     if !std.f64.is_finite(x.n) { return out }
+    if x.radix != 0 {
+        push_radix(mut out, x.n, x.radix)
+        return out
+    }
     if x.pct {
         push_number(mut out, x.n * 100.0, v.decimals, false)
         out.push("%")
@@ -24,10 +28,29 @@ priv fn Vocab.format_amount(v: Vocab, x: Value) -> str {
     }
     if v.dim(x.unit) is .Clock {
         push_clock(mut out, x.n)
+        v.push_zone(mut out, x)
+        // A time past midnight says which day: `2:00 am tomorrow`.
+        let day = std.f64.floor(std.f64.round(x.n) / 86400.0)
+        if day == 1.0 { out.push(" tomorrow") }
+        else if day == -1.0 { out.push(" yesterday") }
+        else if day != 0.0 {
+            out.push(if day > 0.0 { " +" } else { " -" })
+            push_number(mut out, day.abs(), 0, false)
+            out.push(" days")
+        }
         return out
     }
     if v.dim(x.unit) is .Date {
-        push_date(mut out, x.n)
+        let secs = std.f64.round((x.n - std.f64.floor(x.n)) * 86400.0)
+        // Rounding the time may carry into the next day.
+        let day = std.f64.floor(x.n) + if secs >= 86400.0 { 1.0 } else { 0.0 }
+        // With a time, the weekday makes the answer too long to read at a glance.
+        if x.timed { push_date_only(mut out, day) } else { push_date(mut out, day) }
+        if x.timed {
+            out.push(" ")
+            push_clock(mut out, secs)
+        }
+        v.push_zone(mut out, x)
         return out
     }
     if x.span {
@@ -47,6 +70,12 @@ priv fn Vocab.format_amount(v: Vocab, x: Value) -> str {
         out.push(v.units[u].symbol)
     }
     out
+}
+
+priv fn Vocab.push_zone(v: Vocab, mut out: str, x: Value) {
+    if x.zone == NO_ZONE { return }
+    out.push(" ")
+    out.push(v.zones[x.zone.to_u64()].label)
 }
 
 /// A time of day on a 12-hour clock: `2:47 pm`, `9:05:30 am`.
@@ -134,4 +163,21 @@ priv fn push_scientific(mut out: str, x: f64) {
     push_number(mut out, m, 6, false)
     out.push("e")
     std.text.push_i64(mut out, e.to_i64())
+}
+
+/// `0xFF`, `0b1010`, `0o17`, with a minus sign before the prefix when negative.
+priv fn push_radix(mut out: str, n: f64, radix: u8) {
+    if n < 0.0 { out.push("-") }
+    // Base 10 is plain digits, for timestamps.
+    out.push(if radix == 16 { "0x" } else if radix == 2 { "0b" } else if radix == 8 { "0o" } else { "" })
+    let k = n.abs().to_u64()
+    let base = radix.to_u64()
+    let digits: str = ""
+    loop {
+        let d = (k % base).to_u8()
+        digits.push_byte(if d < 10 { '0' + d } else { 'A' + d - 10 })
+        k = k / base
+        if k == 0 { break }
+    }
+    for i in 0..digits.len() { out.push_byte(digits.byte(digits.len() - 1 - i)) }
 }

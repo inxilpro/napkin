@@ -7,6 +7,8 @@ pub extern service Native {
     priv fn clipboard_len() -> u64 = "napkin_clipboard_len"
     priv fn clipboard_read(mut out: [u8]) -> u64 = "napkin_clipboard_read"
     priv fn clipboard_write(text: [u8]) -> i32 = "napkin_clipboard_write"
+    /// Seconds the IANA zone `name` is east of UTC now, or i64's minimum when unknown.
+    priv fn zone_offset(name: [u8]) -> i64 = "napkin_zone_offset"
     /// Crops the PNG at `path` to rows `y..y+h` (points of a window `win_h` points tall),
     /// copies it to the clipboard, and deletes the file.
     priv fn copy_snapshot(path: [u8], y: f32, h: f32, win_h: f32) -> i32 = "napkin_copy_snapshot"

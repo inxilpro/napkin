@@ -1,4 +1,5 @@
-// macOS services Blood's pkg/ui does not offer a custom editor: the pasteboard, and Sparkle.
+// macOS services Blood's pkg/ui does not offer a custom editor: the pasteboard, time zone
+// offsets, and Sparkle.
 //
 // Sparkle is loaded at runtime from Contents/Frameworks/Sparkle.framework instead of being
 // linked, so a bare `blood build` binary (no bundle, no framework) still runs; it just has no
@@ -9,6 +10,19 @@
 #import <objc/message.h>
 #include <stdint.h>
 #include <string.h>
+
+// ---- Time zones ---------------------------------------------------------------------------
+
+/// Seconds the zone with IANA name `name` is east of UTC right now, or INT64_MIN when macOS
+/// does not know it.
+int64_t napkin_zone_offset(const uint8_t *name, size_t len) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:name length:len encoding:NSUTF8StringEncoding];
+        NSTimeZone *tz = s ? [NSTimeZone timeZoneWithName:s] : nil;
+        if (tz == nil) return INT64_MIN;
+        return (int64_t)[tz secondsFromGMTForDate:[NSDate date]];
+    }
+}
 
 // ---- Pasteboard ---------------------------------------------------------------------------
 

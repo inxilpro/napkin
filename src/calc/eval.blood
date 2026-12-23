@@ -22,6 +22,15 @@ pub enum Term {
     What
     /// A rate in one word: `60 mph`.
     Rate(u32, u32)
+    /// `in hex`
+    Radix(f64)
+    /// The word `line`; `classify` reads it with the number after it.
+    Line
+    /// A time zone and how far ahead of local time it is, in seconds.
+    Zone(u32, f64)
+    /// `unix`, holding the local UTC offset and today, and `date` (`1735000000 as date`).
+    Unix(f64, f64)
+    DateWord(f64)
     /// `squared`, `cubed`
     Power(f64)
     /// A month name; `classify` turns it and the numbers beside it into a date.
@@ -31,8 +40,25 @@ pub enum Term {
     FromNow(f64)
     Until(f64)
     Since(f64)
-    /// Something Napkin cannot calculate yet (a date), so the line has no answer.
-    Unsupported
+    /// Something Napkin will not guess at, so the line has no answer; `Why` says what.
+    Unsupported(Why)
+}
+
+/// Why a line has no answer, shown dimmed where the answer would be.
+@derive(Copy, Eq)
+pub enum Why { Ambiguous, Compare, NoDate, Vague, BadDate, NoLine, Unanswered, NoZone }
+
+pub fn why_text(w: Why) -> str {
+    match w {
+        .Ambiguous => "ambiguous number"
+        .Compare => "no comparisons"
+        .NoDate => "today is unknown"
+        .Vague => "which day?"
+        .BadDate => "no such date"
+        .NoLine => "no such line above"
+        .Unanswered => "that line has no answer"
+        .NoZone => "time zone unknown"
+    }
 }
 
 /// Everything a line can refer to: variables, the previous answer, and the answers in the
@@ -47,6 +73,11 @@ pub struct Scope {
     /// Today as days since 1970-01-01, for `today` and dates without a year; not a number
     /// when the date is unknown.
     pub today: f64 = std.f64.NAN
+    /// Seconds local time is east of UTC, and each zone's current offset (see `Here`).
+    pub utc_offset: f64 = std.f64.NAN
+    pub zone_offsets: Vec<f64> = []
+    /// The answer of each line above, for `line 3`.
+    pub lines: Vec<Option<Value>> = []
     /// Lowercased names of variables whose values came from `now`.
     pub live: Vec<str> = []
 }
@@ -64,10 +95,11 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
     while i < toks.len() {
         let t = toks[i]
         match t.kind {
-            .Number => terms.push(if std.f64.is_finite(t.num) { Term.Val(Value.num(t.num)) } else { Term.Unsupported })
+            .Number => terms.push(if std.f64.is_finite(t.num) { Term.Val(Value.num(t.num)) } else { Term.Unsupported(.Ambiguous) })
             .Clock => terms.push(.Val(Value { n: t.num, unit: v.clock }))
             .Date => terms.push(.Val(Value { n: t.num, unit: v.date }))
-            .Op => terms.push(.Op(t.num.to_u8()))
+            // `?` stands for a comparison (`1 < 2`), which Napkin does not answer.
+            .Op => terms.push(if t.num == 63.0 { Term.Unsupported(.Compare) } else { Term.Op(t.num.to_u8()) })
             .LParen => {
                 // `2(3 + 4)` and `(1 + 2)(3 + 4)` multiply. `40 (for 2 tickets)` does not.
                 let after = i + 1 < toks.len() && (toks[i + 1].kind is .Number | .LParen | .Currency | .Op)
@@ -97,8 +129,33 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
                         continue
                     }
                     for j in i..i + k { toks[j].kind = .Unit }
-                    terms.push(if std.f64.is_finite(date) { Term.Val(Value { n: date, unit: v.date }) } else { Term.Unsupported })
+                    terms.push(if std.f64.is_finite(date) { Term.Val(Value { n: date, unit: v.date }) } else { Term.Unsupported(if std.f64.is_finite(scope.today) { .BadDate } else { .NoDate }) })
                     i += used
+                    continue
+                }
+                // `time in Tokyo` is now there.
+                if v.lookup(join_words(line, toks, i, k)) is .Some(.TimeIn) {
+                    for j in i..i + k { toks[j].kind = .Keyword }
+                    if scope.now < 0.0 { terms.push(.Unsupported(.NoDate)) }
+                    else { terms.push(.Val(Value { n: scope.now, unit: v.clock })) }
+                    terms.push(.Convert)
+                    i += k
+                    continue
+                }
+                // `line 3` is line 3's answer.
+                if term is .Some(.Line) {
+                    if !(i + 1 < toks.len() && toks[i + 1].kind is .Number) {
+                        toks[i].kind = .Text
+                        i += 1
+                        continue
+                    }
+                    toks[i].kind = .Reference
+                    toks[i + 1].kind = .Reference
+                    let n = toks[i + 1].num
+                    let x: Option<Value> = if n >= 1.0 && n == std.f64.floor(n) && n <= scope.lines.len().to_f64() { scope.lines[n.to_u64() - 1] } else { .None }
+                    let above = n >= 1.0 && n <= scope.lines.len().to_f64()
+                    terms.push(if x is .Some(y) { Term.Val(y) } else { Term.Unsupported(if above { .Unanswered } else { .NoLine }) })
+                    i += 2
                     continue
                 }
                 // `in 3 days` at the start of a line is that long from today.
@@ -166,6 +223,17 @@ priv fn meaning_term(v: Vocab, scope: Scope, m: Meaning) -> Option<Term> {
         .Scale(s) => .Some(.Scale(s))
         .Func(f) => .Some(.Func(f))
         .Constant(c) => .Some(.Val(Value.num(c)))
+        .Radix(r) => .Some(.Radix(r))
+        .Line => .Some(.Line)
+        .Zone(z) => {
+            let off = zone_offset(v, scope, z)
+            if !std.f64.is_finite(off) || !std.f64.is_finite(scope.utc_offset) { return .Some(.Unsupported(.NoZone)) }
+            .Some(.Zone(z, off - scope.utc_offset))
+        }
+        .Unix => if std.f64.is_finite(scope.utc_offset) { .Some(.Unix(scope.utc_offset, scope.today)) } else { .Some(.Unsupported(.NoZone)) }
+        .DateWord => if std.f64.is_finite(scope.utc_offset) { .Some(.DateWord(scope.utc_offset)) } else { .None }
+        // `classify` handles `time in` itself.
+        .TimeIn => .None
         .Of => .Some(.Of)
         .Off => .Some(.Off)
         .On => .Some(.On)
@@ -183,17 +251,24 @@ priv fn meaning_term(v: Vocab, scope: Scope, m: Meaning) -> Option<Term> {
         .Month(m) => .Some(.Month(m))
         .Day(k) => dated(v, scope.today, scope.today + k)
         .Weekday(k, which) => dated(v, scope.today, weekday_from(scope.today, k, which))
-        .Ago => if std.f64.is_finite(scope.today) { .Some(.Ago(scope.today)) } else { .Some(.Unsupported) }
-        .FromNow => if std.f64.is_finite(scope.today) { .Some(.FromNow(scope.today)) } else { .Some(.Unsupported) }
-        .Until => if std.f64.is_finite(scope.today) { .Some(.Until(scope.today)) } else { .Some(.Unsupported) }
-        .Since => if std.f64.is_finite(scope.today) { .Some(.Since(scope.today)) } else { .Some(.Unsupported) }
-        .Date => .Some(.Unsupported)
+        .Ago => if std.f64.is_finite(scope.today) { .Some(.Ago(scope.today)) } else { .Some(.Unsupported(.NoDate)) }
+        .FromNow => if std.f64.is_finite(scope.today) { .Some(.FromNow(scope.today)) } else { .Some(.Unsupported(.NoDate)) }
+        .Until => if std.f64.is_finite(scope.today) { .Some(.Until(scope.today)) } else { .Some(.Unsupported(.NoDate)) }
+        .Since => if std.f64.is_finite(scope.today) { .Some(.Since(scope.today)) } else { .Some(.Unsupported(.NoDate)) }
+        .Date => .Some(.Unsupported(.Vague))
     }
+}
+
+/// Zone `z`'s current offset east of UTC, in seconds.
+priv fn zone_offset(v: Vocab, scope: Scope, z: u32) -> f64 {
+    let d = v.zones[z.to_u64()]
+    if std.f64.is_finite(d.fixed) { return d.fixed }
+    scope.zone_offsets.get_cloned(z.to_u64()) ?? std.f64.NAN
 }
 
 /// A date term, or `Unsupported` when today is unknown.
 priv fn dated(v: Vocab, today: f64, day: f64) -> Option<Term> {
-    if std.f64.is_finite(today) { .Some(.Val(Value { n: day, unit: v.date })) } else { .Some(.Unsupported) }
+    if std.f64.is_finite(today) { .Some(.Val(Value { n: day, unit: v.date })) } else { .Some(.Unsupported(.NoDate)) }
 }
 
 /// Weekday `k` (0 Monday): `which` 0 is the coming one or today, 1 the one a week after,
@@ -221,7 +296,7 @@ priv fn month_date(v: Vocab, scope: Scope, toks: Vec<Token>, at: u64, k: u64, mu
         used += 1
     } else if before {
         day = toks[at - 1].num
-        let _ = terms.pop() ?? Term.Unsupported
+        let _ = terms.pop() ?? Term.LParen
     } else {
         return (0, 0.0)
     }
@@ -235,7 +310,7 @@ priv fn month_date(v: Vocab, scope: Scope, toks: Vec<Token>, at: u64, k: u64, mu
     }
     if !std.f64.is_finite(scope.today) || !is_day(day) { return (used, std.f64.NAN) }
     // `until Jan 1` means the next one, `since Jan 1` the last one.
-    let last = if terms.len() > 0 { terms[terms.len() - 1] } else { Term.Unsupported }
+    let last = if terms.len() > 0 { terms[terms.len() - 1] } else { Term.LParen }
     let near = nearest_date(scope.today, m, day)
     if last is .Until(_) && near < scope.today { return (used, date_of(civil_from_days(near).0 + 1.0, m, day)) }
     if last is .Since(_) && near > scope.today { return (used, date_of(civil_from_days(near).0 - 1.0, m, day)) }
@@ -297,7 +372,7 @@ priv fn read_in_as_inches(v: Vocab, mut terms: Vec<Term>, ins: Vec<u64>) {
     let inch = if v.lookup("inch") is .Some(.Unit(u)) { u } else { return }
     for i in ins {
         if i == 0 || !(terms[i - 1] is .Val(_)) { continue }
-        let next_is_target = i + 1 < terms.len() && (terms[i + 1] is .Unit(_) | .Percent)
+        let next_is_target = i + 1 < terms.len() && (terms[i + 1] is .Unit(_) | .Percent | .Rate(_, _) | .Radix(_) | .Zone(_, _) | .Unix(_, _) | .DateWord(_))
         if !next_is_target { terms[i] = .Unit(inch) }
     }
 }
@@ -312,6 +387,8 @@ pub struct Parser {
     /// An operator could not combine its sides (`5 km + 2 kg`, `$25 to 5`). The line then
     /// has no answer: falling back to a later fragment would show a wrong one.
     pub broken: bool = false
+    /// Why the line broke, for the answer column (`can't add km and kg`).
+    pub reason: str = ""
 }
 
 /// The answer for a line's terms: a solved `what` when there is one (`40 is what % of 90`),
@@ -321,7 +398,7 @@ pub fn evaluate(v: Vocab, move terms: Vec<Term>) -> Option<Value> {
     let what = false
     let is_at = terms.len()
     for i in 0..terms.len() {
-        if terms[i] is .Unsupported { return .None }
+        if terms[i] is .Unsupported(_) { return .None }
         if terms[i] is .What { what = true }
         if terms[i] is .Is && is_at == terms.len() { is_at = i }
     }
@@ -330,6 +407,25 @@ pub fn evaluate(v: Vocab, move terms: Vec<Term>) -> Option<Value> {
     let kept: Vec<Term> = []
     for t in terms { if !(t is .Is) { kept.push(t) } }
     run(v, move kept)
+}
+
+/// Why `evaluate` gave no answer for `terms`, or empty when nothing is wrong (the line has
+/// no numbers, or a `what` that does not solve).
+pub fn explain(v: Vocab, move terms: Vec<Term>) -> str {
+    let kept: Vec<Term> = []
+    for t in terms {
+        if t is .Unsupported(w) { return why_text(w) }
+        if t is .What { return "" }
+        if !(t is .Is) { kept.push(t) }
+    }
+    let p = Parser { terms: kept }
+    while p.pos < p.terms.len() {
+        let start = p.pos
+        let _ = parse_expr(v, mut p, 0)
+        if p.broken { return p.reason }
+        if p.pos == start { p.pos += 1 }
+    }
+    ""
 }
 
 priv fn run(v: Vocab, move terms: Vec<Term>) -> Option<Value> {
@@ -402,15 +498,45 @@ priv fn parse_expr(v: Vocab, mut p: Parser, min_bp: u8) -> Option<Value> {
                     p.broken = true
                     break .None
                 }
-                infix(v, t, x, rhs)
+                let r = infix(v, t, x, rhs)
+                if r is .None && p.reason.is_empty() { p.reason = mismatch(v, t, x, rhs) }
+                r
             }
         }
         let .Some(y) = next else {
+            if p.reason.is_empty() { p.reason = "can't convert ${value_name(v, x)}" }
             p.broken = true
             break .None
         }
         continue(y)
     }
+}
+
+/// `can't add km and kg`
+priv fn mismatch(v: Vocab, t: Term, x: Value, y: Value) -> str {
+    let verb = match t {
+        .Op(c) => if c == '+' { "add" } else if c == '-' { "subtract" } else if c == '*' { "multiply" }
+            else if c == '/' { "divide" } else if c == '^' { "raise" } else { "combine" }
+        _ => "combine"
+    }
+    "can't $verb ${value_name(v, x)} and ${value_name(v, y)}"
+}
+
+/// How the answer column names a kind of value: its unit, or `a number`, `a date`.
+priv fn value_name(v: Vocab, x: Value) -> str {
+    if x.pct { return "%" }
+    match v.dim(x.unit) {
+        .Date => return "a date"
+        .Clock => return "a time"
+        _ => {}
+    }
+    if x.unit == NO_UNIT { return "a number" }
+    let s: str = v.units[x.unit.to_u64()].symbol.clone()
+    if x.per != NO_UNIT {
+        s.push("/")
+        s.push(v.units[x.per.to_u64()].symbol)
+    }
+    s
 }
 
 priv fn infix(v: Vocab, t: Term, x: Value, rhs: Value) -> Option<Value> {
@@ -442,6 +568,10 @@ priv fn binding(t: Term) -> (u8, u8) {
     match t {
         .Convert => (5, 6)
         .Op(c) => if c == '!' { (0, 0) }
+            else if c == '|' { (6, 7) }
+            else if c == 'X' { (7, 8) }
+            else if c == '&' { (8, 9) }
+            else if c == '<' || c == '>' { (9, 10) }
             else if c == '+' || c == '-' { (10, 11) }
             else if c == '^' { (31, 30) }
             else { (20, 21) }
@@ -457,6 +587,7 @@ priv fn binary(v: Vocab, op: u8, a: Value, b: Value) -> Option<Value> {
     if op == '*' { return v.mul(a, b) }
     if op == '/' { return v.div(a, b) }
     if op == '^' { return v.pow(a, b) }
+    if op == '&' || op == '|' || op == 'X' || op == '<' || op == '>' { return v.bits(op, a, b) }
     v.modulo(a, b)
 }
 
@@ -479,6 +610,30 @@ priv fn convert_to(v: Vocab, mut p: Parser, x: Value) -> Option<Value> {
             .Some(Value { n: y.n, unit: y.unit, span: true })
         }
         .Rate(u, w) => v.convert_rate(x, u, w)
+        .Zone(z, d) => {
+            if x.zone != NO_ZONE { return .None }
+            match v.dim(x.unit) {
+                .Clock => .Some(Value { n: x.n + d, unit: v.clock, zone: z })
+                .Date => .Some(Value { n: x.n + d / 86400.0, unit: v.date, timed: x.timed, zone: z })
+                _ => .None
+            }
+        }
+        .Unix(utc, today) => {
+            if x.zone != NO_ZONE { return .None }
+            match v.dim(x.unit) {
+                .Date => .Some(Value { n: std.f64.round(x.n * 86400.0 - utc), radix: 10 })
+                .Clock => if std.f64.is_finite(today) { .Some(Value { n: std.f64.round(today * 86400.0 + x.n - utc), radix: 10 }) } else { .None }
+                _ => .None
+            }
+        }
+        .DateWord(utc) => {
+            if v.dim(x.unit) is .Date { return .Some(x) }
+            from_unix(v, x, utc)
+        }
+        .Radix(r) => {
+            if !x.plain() || x.n != std.f64.floor(x.n) || x.n.abs() > 9007199254740992.0 { return .None }
+            .Some(Value { n: x.n, radix: if r == 10.0 { 0 } else { r.to_u8() } })
+        }
         .Percent => {
             if peek(p) is .Some(.Of) {
                 p.pos += 1
@@ -514,6 +669,11 @@ priv fn parse_prefix(v: Vocab, mut p: Parser) -> Option<Value> {
             if amount.unit != NO_UNIT { return .None }
             Value { n: amount.n, unit: u, per: amount.per }
         }
+        // `unix 1735000000`
+        .Unix(utc, _) => {
+            let n = parse_expr(v, mut p, 40)?
+            return from_unix(v, n, utc)
+        }
         // `until Dec 25`, `since March 3`
         .Until(today) | .Since(today) => return since_or_until(v, mut p, t, today)
         // `weeks until Dec 25` gives the answer in weeks.
@@ -537,6 +697,14 @@ priv fn parse_prefix(v: Vocab, mut p: Parser) -> Option<Value> {
     }
     let q = postfix(v, mut p, x)
     .Some(beside(v, mut p, q))
+}
+
+/// The local date and time of a Unix timestamp in seconds, or milliseconds when it has
+/// 12 digits or more (seconds that large are thousands of years away).
+priv fn from_unix(v: Vocab, x: Value, utc: f64) -> Option<Value> {
+    if !x.plain() { return .None }
+    let secs = if x.n.abs() >= 100000000000.0 { x.n / 1000.0 } else { x.n }
+    .Some(Value { n: (secs + utc) / 86400.0, unit: v.date, timed: true })
 }
 
 priv fn since_or_until(v: Vocab, mut p: Parser, t: Term, today: f64) -> Option<Value> {
@@ -588,6 +756,15 @@ priv fn postfix(v: Vocab, mut p: Parser, x: Value) -> Value {
                 let .Some(d) = v.add(Value { n: today, unit: v.date }, y, sign) else { break Value.num(std.f64.NAN) }
                 if !(v.dim(y.unit) is .Time) { break Value.num(std.f64.NAN) }
                 continue(d)
+            }
+            // `3pm PST`: a time of day there, as the local time.
+            .Zone(_, d) => {
+                if y.zone != NO_ZONE { break y }
+                match v.dim(y.unit) {
+                    .Clock => { p.pos += 1; continue(y.with_n(y.n - d)) }
+                    .Date => if y.timed { p.pos += 1; continue(y.with_n(y.n - d / 86400.0)) } else { break y }
+                    _ => break y
+                }
             }
             .Power(k) => {
                 p.pos += 1

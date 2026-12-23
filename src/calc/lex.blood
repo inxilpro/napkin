@@ -83,6 +83,12 @@ pub fn lex(line: str) -> Vec<Token> {
             i = clock_end
             continue
         }
+        let (radix_end, radix_value) = radix_number(line, i)
+        if radix_end > i {
+            out.push(Token { kind: .Number, start: i, end: radix_end, num: radix_value })
+            i = radix_end
+            continue
+        }
         if is_digit(c) || (c == '.' && i + 1 < n && is_digit(line.byte(i + 1))) {
             let (end, value) = scan_number(line, i)
             // `1,5` and `1.2.3` could be read several ways, so they read as no number.
@@ -314,6 +320,41 @@ priv fn scan_number(line: str, from: u64) -> (u64, f64) {
     (i, value)
 }
 
+/// `0xFF`, `0b1010` or `0o17` at `i`: where it ends (or `i` when there is none) and its
+/// value.
+priv fn radix_number(line: str, i: u64) -> (u64, f64) {
+    let n = line.len()
+    if line.byte(i) != '0' || i + 2 >= n || (i > 0 && is_alnum(line.byte(i - 1))) { return (i, 0.0) }
+    let p = line.byte(i + 1) | 32
+    let base: f64 = if p == 'x' { 16.0 } else if p == 'b' { 2.0 } else if p == 'o' { 8.0 } else { return (i, 0.0) }
+    let j = i + 2
+    let value: f64 = 0.0
+    while j < n {
+        let c = line.byte(j)
+        if c == '_' { j += 1; continue }
+        let d = digit_value(c)
+        if d >= base { break }
+        value = value * base + d
+        j += 1
+    }
+    if j == i + 2 { return (i, 0.0) }
+    // `0xFG` is no number.
+    if j < n && is_alnum(line.byte(j)) {
+        while j < n && is_alnum(line.byte(j)) { j += 1 }
+        return (j, std.f64.NAN)
+    }
+    (j, value)
+}
+
+priv fn digit_value(c: u8) -> f64 {
+    if is_digit(c) { return (c - '0').to_f64() }
+    let l = c | 32
+    if l >= 'a' && l <= 'f' { return (l - 'a' + 10).to_f64() }
+    99.0
+}
+
+priv fn is_alnum(c: u8) -> bool { is_digit(c) || ((c | 32) >= 'a' && (c | 32) <= 'z') }
+
 /// The day number of a `YYYY-MM-DD` date at `i`, or not a number.
 priv fn iso_date_at(line: str, i: u64) -> f64 {
     if i + 10 > line.len() || (i > 0 && is_digit(line.byte(i - 1))) { return std.f64.NAN }
@@ -369,7 +410,9 @@ pub fn currency_at(line: str, i: u64) -> u64 {
 priv fn op_at(line: str, i: u64) -> (u8, u64) {
     let c = line.byte(i)
     if c == '*' && i + 1 < line.len() && line.byte(i + 1) == '*' { return ('^', 2) }
-    if c == '+' || c == '-' || c == '*' || c == '/' || c == '^' { return (c, 1) }
+    if c == '+' || c == '-' || c == '*' || c == '/' || c == '^' || c == '&' || c == '|' { return (c, 1) }
+    if (c == '<' || c == '>') && i + 1 < line.len() && line.byte(i + 1) == c { return (c, 2) }
+    if c == '<' || c == '>' { return ('?', 1) }
     if c == 0xC3 && i + 1 < line.len() {
         if line.byte(i + 1) == 0x97 { return ('*', 2) }
         if line.byte(i + 1) == 0xB7 { return ('/', 2) }

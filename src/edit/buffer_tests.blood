@@ -88,3 +88,22 @@ test "double and triple click selections" {
     b.select_around(2, .Line)
     assert b.selected() == "tax = 8.25%\n"
 }
+
+test "references follow their lines when lines are added or removed above" {
+    let b = Buffer.new("10\n20\nline 1 + line 2")
+    b.move_to(0, false)
+    let ids = b.line_ids.clone()
+    b.insert("5\n")
+    b.renumber_refs(ids)
+    assert b.text == "5\n10\n20\nline 2 + line 3"
+    let ids2 = b.line_ids.clone()
+    // Deleting the line `10` leaves its reference pointing nowhere.
+    b.move_to(2, false)
+    b.delete_forward(.Line)
+    b.delete_forward(.Char)
+    b.renumber_refs(ids2)
+    assert b.text == "5\n20\nline ? + line 2"
+    b.undo()
+    b.undo()
+    assert b.text == "5\n10\n20\nline 2 + line 3"
+}

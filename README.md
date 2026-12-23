@@ -48,11 +48,25 @@ flights + hotel + food           $2,222.80
   and `2027-01-05`. `Dec 25 - today` and `days until Dec 25` count days, and
   `March 12 + 3 weeks`, `Jan 31 + 1 month`, `3 days ago`, `2 weeks from now` and `in 3 days`
   give dates. A date without a year is the nearest one, so in December `Jan 5` is next month.
+- Time zones: `now in Tokyo`, `time in London`, `3pm PST in Paris` and `9am ET to PT`. Places
+  and `ET`, `CT`, `MT`, `PT` follow daylight saving time; abbreviations such as `PST` and
+  `CEST` are fixed (`IST` is India, `CST` the US).
+- Unix timestamps, only when asked for so a long number stays a number: `1735000000 as date`,
+  `unix 1735000000` (milliseconds work too), and `today as unix` or `now as unix`.
+- Programmer numbers: `0xFF`, `0b1010`, `0o17`, `in hex`, `in binary`, `in octal`, and `&`,
+  `|`, `xor`, `<<`, `>>` on whole numbers.
+- `line 3` is line 3's answer.
 - Lines Napkin could read more than one way have no answer rather than a wrong one:
-  `Dec 25 + 3`, `next week`, `1,5`, and mixed currencies.
+  `Dec 25 + 3`, `next week`, `1,5`, `1 < 2`, and mixed currencies. A line that looks like a
+  calculation but has no answer says why in dim text (`can't add km and kg`).
 
 Typing the first three letters of a variable defined above shows the rest of its name;
 Tab or Right accepts it.
+
+Click an answer to copy it, or drag it onto another line to insert a reference to it
+(`line 3`), drawn as a pill. References follow their lines when lines are added or removed
+above them. Typing `+`, `*`, `/` or `^` at the start of an empty line under an answer brings
+that answer down (`line 3 + `); `-` stays a minus sign.
 
 The sheet saves itself to `~/Library/Application Support/Napkin/Sheet.txt`. Press
 Cmd-Shift-C to copy a picture of the lines on screen, down to the last one with text, as a

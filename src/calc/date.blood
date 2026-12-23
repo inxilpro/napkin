@@ -69,10 +69,15 @@ pub fn nearest_date(today: f64, month: f64, day: f64) -> f64 {
 /// `Fri, Dec 25, 2026`.
 pub fn push_date(mut out: str, days: f64) {
     let names: [str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    let months: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    let (y, m, d) = civil_from_days(days)
     out.push(names[weekday(days).to_u64()])
     out.push(", ")
+    push_date_only(mut out, days)
+}
+
+/// `Dec 25, 2026`.
+pub fn push_date_only(mut out: str, days: f64) {
+    let months: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let (y, m, d) = civil_from_days(days)
     out.push(months[m.to_u64() - 1])
     out.push(" ")
     std.text.push_u64(mut out, d.to_u64())
