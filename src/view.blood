@@ -8,6 +8,9 @@ pub const TOP: f32 = 34.0
 pub const GAP: f32 = 16.0
 /// Rows after the first of a wrapped line start this many columns in.
 pub const INDENT: u64 = 2
+/// Text starts this far inside each line's clipped area, so a pill's background can reach
+/// left of a reference that starts the line.
+priv const INSET: f32 = 4.0
 priv const FONT_PT: f32 = 15.0
 
 /// The colors of the sheet. Token colors follow how the calculator read each word.
@@ -41,6 +44,7 @@ priv struct Styles {
     line: ui.StyleId
     held: ui.StyleId
     note: ui.StyleId
+    note_hidden: ui.StyleId
     pill: ui.StyleId
     pill_bg: ui.StyleId
     held_bg: ui.StyleId
@@ -66,6 +70,9 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         held_bg: v.style(ui.Style { bg: .Some(rgb(0x7EE0A0)), radius: 5.0 })
         // Why a line has no answer, quiet enough to ignore while typing.
         note: v.style(ui.Style { font: ui.Font.sized(FONT_PT - 3.0, ui.FACE_MONO), color: .Some(rgb(0x4B515C)), fade_enter: true, fade_exit: true })
+        // A note fades out when removed, so a picture would catch it mid-fade; it is drawn in
+        // the background color instead while a picture is taken.
+        note_hidden: v.style(ui.Style { font: ui.Font.sized(FONT_PT - 3.0, ui.FACE_MONO), color: .Some(rgb(0x1B1D22)) })
         pill: v.style(ui.Style { font, color: .Some(rgb(0x7EE0A0)) })
         pill_bg: v.style(ui.Style { bg: .Some(ui.Color.srgb(126u8, 224u8, 160u8, 0.16)), radius: 5.0 })
         // The divider between text and answers brightens under the pointer and while dragged.
@@ -77,7 +84,7 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
     let answer_w = a.answer_width()
     let text = a.buf.text
     v.stack(EDITOR, ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
-        v.col("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: PAD, top: TOP, right: PAD, bottom: PAD } }) { mut v =>
+        v.col("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: PAD - INSET, top: TOP, right: PAD, bottom: PAD } }) { mut v =>
             let n = a.buf.line_count()
             let start = napkin.edit.nth_line_start(text, a.top)
             loop (line: u64 = a.top, at: u64 = start, used: u64 = 0) {
@@ -120,8 +127,8 @@ priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, answer_w: f3
                     } else {
                         v.text("v$id", r.answer, if r.assigned { st.answer_quiet } else { st.answer })
                     }
-                } else if a.results.get_view(line) is .Some(r) && !r.note.is_empty() && (a.snap is .Off) {
-                    v.text("n$id", r.note, st.note)
+                } else if a.results.get_view(line) is .Some(r) && !r.note.is_empty() {
+                    v.text("n$id", r.note, if a.snap is .Off { st.note } else { st.note_hidden })
                 }
             }
         }
@@ -136,6 +143,9 @@ priv fn draw_divider(a: App, mut v: ui.View<Msg>, st: Styles) {
         v.rect("d", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: if hot { st.divider_hot } else { st.divider } })
     }
 }
+
+/// Where column `col` starts, in points from the left of a line's area.
+priv fn x_of(col: u64, cw: f32) -> f32 { INSET + col.to_f32() * cw }
 
 /// The row and column offset `at` shows at.
 priv fn cell(text: str, rows: Vec<u64>, at: u64) -> (u64, u64) {
@@ -165,9 +175,11 @@ priv fn draw_tokens(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64,
                 } else if !(prev_ref && napkin.edit.row_of(rows, start + r.tokens[i - 1].start) == row) {
                     draw_pill_bg(mut v, st, cw, text, rows, ta, tz)
                 }
-                draw_run(mut v, st, st.pill, cw, text, start, end, rows, ta, tz, .None)
+                draw_run(mut v, st, st.pill, cw, text, start, end, rows, ta, tz, .None, "")
             } else {
-                draw_run(mut v, st, st.pill, cw, text, start, end, rows, ta, tz, .Some(kind_color(t.kind)))
+                // `*` read as multiplication shows as `×`; the text keeps the `*`.
+                let times = t.kind is .Op && tz - ta == 1 && text.byte(ta) == '*'
+                draw_run(mut v, st, st.pill, cw, text, start, end, rows, ta, tz, .Some(kind_color(t.kind)), if times { "×" } else { "" })
             }
             pos = tz
         }
@@ -182,7 +194,7 @@ priv fn draw_plain(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, start: u
         while i < z && text.byte(i) == ' ' { i += 1 }
         let j = i
         while j < z && text.byte(j) != ' ' { j += 1 }
-        if j > i { draw_run(mut v, st, st.pill, cw, text, start, end, rows, i, j, .Some(kind_color(.Text))) }
+        if j > i { draw_run(mut v, st, st.pill, cw, text, start, end, rows, i, j, .Some(kind_color(.Text)), "") }
         i = j
     }
 }
@@ -191,7 +203,7 @@ priv fn draw_plain(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, start: u
 /// Each piece sits in its own layer, offset by its row and column, the same way the caret
 /// and selection are placed. Laying pieces out one after another would add each box's
 /// rounding to every piece after it, and the text would drift from the caret.
-priv fn draw_run(mut v: ui.View<Msg>, st: Styles, style: ui.StyleId, cw: f32, text: str, start: u64, end: u64, rows: Vec<u64>, a: u64, z: u64, color: Option<ui.Color>) {
+priv fn draw_run(mut v: ui.View<Msg>, st: Styles, style: ui.StyleId, cw: f32, text: str, start: u64, end: u64, rows: Vec<u64>, a: u64, z: u64, color: Option<ui.Color>, glyph: str) {
     let s = if color is .Some(c) { v.style(ui.Style { font: st.font, color: .Some(c), animate: true }) } else { style }
     for r in napkin.edit.row_of(rows, a)..rows.len() {
         let pa = std.num.max(a, rows[r])
@@ -199,15 +211,16 @@ priv fn draw_run(mut v: ui.View<Msg>, st: Styles, style: ui.StyleId, cw: f32, te
         if pa >= z { break }
         if pz <= pa { continue }
         let col = napkin.edit.visual_col(text, rows, INDENT, pa)
+        // `glyph` replaces a one-column run, so it takes the same width.
         let run: str = ""
-        run.push(text[pa..pz])
+        if glyph.is_empty() { run.push(text[pa..pz]) } else { run.push(glyph) }
         let width = napkin.edit.scalars(text, pa, pz)
         // Keys are offsets within the line, so editing one line never re-keys another.
         let key = pa - start
         v.col("r$key", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if r > 0 { v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: r.to_f32() * LINE_H }) }
             v.row("c", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center }) { mut v =>
-                if col > 0 { v.spacer("g", .Fixed { pt: col.to_f32() * cw }, .Fixed { pt: 1.0 }) }
+                v.spacer("g", .Fixed { pt: x_of(col, cw) }, .Fixed { pt: 1.0 })
                 // A fixed width: `View.text` would shrink a run to share its row with the others.
                 v.text_box("t", run, .Fixed { pt: (width + 1).to_f32() * cw }, .Hug, s)
             }
@@ -222,7 +235,7 @@ priv fn draw_pill_bg(mut v: ui.View<Msg>, st: Styles, cw: f32, text: str, rows: 
     v.col("p${a}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if r > 0 { v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: r.to_f32() * LINE_H }) }
         v.row("c", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center }) { mut v =>
-            v.spacer("g", .Fixed { pt: std.f32.max(col.to_f32() * cw - 3.0, 0.0) }, .Fixed { pt: 1.0 })
+            v.spacer("g", .Fixed { pt: x_of(col, cw) - 3.0 }, .Fixed { pt: 1.0 })
             v.rect("b", ui.Box { w: .Fixed { pt: width.to_f32() * cw + 6.0 }, h: .Fixed { pt: LINE_H - 6.0 }, style: st.pill_bg })
         }
     }
@@ -238,7 +251,7 @@ priv fn draw_drop(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, line: u64, s
     v.col("drop", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if r > 0 { v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: r.to_f32() * LINE_H }) }
         v.row("c", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center }) { mut v =>
-            if col > 0 { v.spacer("g", .Fixed { pt: col.to_f32() * cw }, .Fixed { pt: 1.0 }) }
+            v.spacer("g", .Fixed { pt: x_of(col, cw) }, .Fixed { pt: 1.0 })
             v.row("b", ui.Box { w: .Hug, h: .Fixed { pt: LINE_H - 6.0 }, align: .Center, style: st.held_bg, pad: ui.Insets { left: 4.0, right: 4.0 } }) { mut v =>
                 v.text_box("t", label, .Fixed { pt: label.len().to_f32() * cw }, .Hug, st.held)
             }
@@ -263,7 +276,7 @@ priv fn draw_selection(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start: 
         v.col("s$r", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if r > 0 { v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: r.to_f32() * LINE_H }) }
             v.row("c", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center }) { mut v =>
-                v.spacer("s0", .Fixed { pt: col.to_f32() * cw }, .Fixed { pt: 1.0 })
+                v.spacer("s0", .Fixed { pt: x_of(col, cw) }, .Fixed { pt: 1.0 })
                 v.rect("s1", ui.Box { w: .Fixed { pt: w * cw }, h: .Fixed { pt: LINE_H - 4.0 }, style: st.selection })
             }
         }
@@ -279,7 +292,7 @@ priv fn draw_suggestion(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start:
     v.col("sg", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if r > 0 { v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: r.to_f32() * LINE_H }) }
         v.row("c", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center }) { mut v =>
-            if col > 0 { v.spacer("g", .Fixed { pt: col.to_f32() * cw }, .Fixed { pt: 1.0 }) }
+            v.spacer("g", .Fixed { pt: x_of(col, cw) }, .Fixed { pt: 1.0 })
             v.text_box("t", a.suggest, .Fixed { pt: (width + 1).to_f32() * cw }, .Hug, st.ghost)
         }
     }
@@ -292,7 +305,7 @@ priv fn draw_caret(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, start: u64,
     v.col("c", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if r > 0 { v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: r.to_f32() * LINE_H }) }
         v.row("c", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center }) { mut v =>
-            v.spacer("c0", .Fixed { pt: col.to_f32() * cw - 1.0 }, .Fixed { pt: 1.0 })
+            v.spacer("c0", .Fixed { pt: x_of(col, cw) - 1.0 }, .Fixed { pt: 1.0 })
             v.rect("c1", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: LINE_H - 8.0 }, style: st.caret })
         }
     }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds Napkin.app: compiles the Blood binary, wraps it in a bundle with mac/Info.plist,
-# embeds Sparkle.framework, and signs everything inside-out.
+# Builds Napkin.app: compiles the Blood binary, wraps it in a bundle with mac/Info.plist and
+# the icon from mac/Napkin.icon, embeds Sparkle.framework, and signs everything inside-out.
 #
 # Usage: scripts/build-app.sh [--version X.Y.Z] [--sign IDENTITY] [--out DIR]
 #
@@ -56,6 +56,11 @@ cp "$ROOT/mac/Info.plist" "$APP/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -lint -s "$APP/Contents/Info.plist"
+# The icon is an Icon Composer file; actool turns it into Assets.car (macOS 26's layered
+# icon) and Napkin.icns (earlier versions), which Info.plist names.
+xcrun actool "$ROOT/mac/Napkin.icon" --compile "$APP/Contents/Resources" --app-icon Napkin \
+  --platform macosx --target-device mac --minimum-deployment-target 15.0 \
+  --output-partial-info-plist "$OUT/icon-info.plist" >/dev/null
 ditto "$SPARKLE_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 
 echo "Signing with identity: $SIGN_ID"

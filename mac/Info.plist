@@ -8,6 +8,10 @@
 	<string>Napkin</string>
 	<key>CFBundleExecutable</key>
 	<string>Napkin</string>
+	<key>CFBundleIconFile</key>
+	<string>Napkin</string>
+	<key>CFBundleIconName</key>
+	<string>Napkin</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.cmorrell.Napkin</string>
 	<key>CFBundleInfoDictionaryVersion</key>

@@ -9,6 +9,7 @@
 #import <AppKit/AppKit.h>
 #import <objc/message.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 // ---- Time zones ---------------------------------------------------------------------------
@@ -97,6 +98,51 @@ static CGImageRef framed(CGImageRef img, CGFloat scale) {
     return out;
 }
 
+// The sheet's text and answers with the same margin on every side. Rows have leading above
+// and below their glyphs, so cropping by rows leaves more room at the top and bottom than at
+// the sides; instead this finds the pixels that differ from the background (the top-left
+// pixel) and pads their bounds by PAD (18 points, as in view.blood) in the background color.
+static CGImageRef evenly_padded(CGImageRef img, CGFloat scale) {
+    size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef src = CGBitmapContextCreate(NULL, w, h, 8, w * 4, space, kCGImageAlphaPremultipliedLast);
+    if (src == NULL) { CGColorSpaceRelease(space); return NULL; }
+    CGContextDrawImage(src, CGRectMake(0, 0, w, h), img);
+    const uint8_t *px = CGBitmapContextGetData(src);
+    // Bitmap rows run top to bottom in memory.
+    uint8_t br = px[0], bg = px[1], bb = px[2];
+    size_t x0 = w, y0 = h, x1 = 0, y1 = 0;
+    for (size_t y = 0; y < h; y++) {
+        const uint8_t *row = px + y * w * 4;
+        for (size_t x = 0; x < w; x++) {
+            const uint8_t *p = row + x * 4;
+            if (abs(p[0] - br) + abs(p[1] - bg) + abs(p[2] - bb) < 48) continue;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+    }
+    CGImageRef out = NULL;
+    if (x0 <= x1 && y0 <= y1) {
+        size_t pad = (size_t)(18 * scale + 0.5);
+        size_t iw = x1 - x0 + 1, ih = y1 - y0 + 1;
+        CGImageRef ink = CGImageCreateWithImageInRect(img, CGRectMake(x0, y0, iw, ih));
+        CGContextRef dst = CGBitmapContextCreate(NULL, iw + 2 * pad, ih + 2 * pad, 8, 0, space, kCGImageAlphaPremultipliedLast);
+        if (ink != NULL && dst != NULL) {
+            CGContextSetRGBFillColor(dst, br / 255.0, bg / 255.0, bb / 255.0, 1);
+            CGContextFillRect(dst, CGRectMake(0, 0, iw + 2 * pad, ih + 2 * pad));
+            CGContextDrawImage(dst, CGRectMake(pad, pad, iw, ih), ink);
+            out = CGBitmapContextCreateImage(dst);
+        }
+        if (ink != NULL) CGImageRelease(ink);
+        if (dst != NULL) CGContextRelease(dst);
+    }
+    CGContextRelease(src);
+    CGColorSpaceRelease(space);
+    return out;
+}
+
 // The PNG is the window's last frame at backing scale, so the crop scales points to pixels
 // by the image height over the window height.
 int32_t napkin_copy_snapshot(const uint8_t *path, size_t len, float y, float h, float win_h) {
@@ -113,8 +159,11 @@ int32_t napkin_copy_snapshot(const uint8_t *path, size_t len, float y, float h, 
         if (CGRectIsEmpty(rect)) return 0;
         CGImageRef cropped = CGImageCreateWithImageInRect(full.CGImage, rect);
         if (cropped == NULL) return 0;
-        CGImageRef card = framed(cropped, scale);
+        CGImageRef even = evenly_padded(cropped, scale);
         CGImageRelease(cropped);
+        if (even == NULL) return 0;
+        CGImageRef card = framed(even, scale);
+        CGImageRelease(even);
         if (card == NULL) return 0;
         NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:card];
         // Points, so the picture pastes at the size it had on screen.

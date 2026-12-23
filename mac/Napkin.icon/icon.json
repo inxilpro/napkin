@@ -1,0 +1,86 @@
+{
+  "fill" : {
+    "automatic-gradient" : "extended-srgb:0.00000,0.53333,1.00000,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "04-Ink 2.png",
+          "name" : "Equals",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              -2,
+              11.5
+            ]
+          }
+        },
+        {
+          "glass" : false,
+          "image-name" : "03-Coffee 2.png",
+          "name" : "Coffee Stain",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              -2,
+              11.5
+            ]
+          }
+        },
+        {
+          "glass" : false,
+          "image-name" : "02-Paper 2.png",
+          "name" : "Napkin",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              -2,
+              11.5
+            ]
+          }
+        },
+        {
+          "glass" : false,
+          "image-name" : "01-Shadow 2.png",
+          "name" : "Shadow",
+          "opacity" : 1,
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              -2,
+              11.5
+            ]
+          }
+        },
+        {
+          "blend-mode" : "normal",
+          "glass" : false,
+          "image-name" : "Image.png",
+          "name" : "Tablecloth",
+          "opacity" : 0.5
+        },
+        {
+          "glass" : true,
+          "image-name" : "00-Red 2.png",
+          "name" : "Red"
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.3
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "circles" : [
+      "watchOS"
+    ],
+    "squares" : "shared"
+  }
+}
