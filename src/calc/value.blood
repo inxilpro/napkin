@@ -8,11 +8,16 @@ pub struct Value {
     pub pct: bool = false
     /// A duration built from parts (`4h 54m`), which reads as `4 hr 54 min`.
     pub span: bool = false
+    /// The unit a rate is per (`$25/h` has unit `$` and per `h`), or `NO_UNIT`.
+    pub per: u32 = NO_UNIT
 }
 
 pub fn Value.num(n: f64) -> Value { Value { n } }
 
-pub fn Value.with_n(x: Value, n: f64) -> Value { Value { n, unit: x.unit, pct: x.pct, span: x.span } }
+pub fn Value.with_n(x: Value, n: f64) -> Value { Value { n, unit: x.unit, pct: x.pct, span: x.span, per: x.per } }
+
+/// A plain number: no unit, rate or percentage.
+priv fn Value.plain(x: Value) -> bool { x.unit == NO_UNIT && x.per == NO_UNIT && !x.pct }
 
 pub fn Vocab.dim(v: Vocab, unit: u32) -> Dim { v.units[unit.to_u64()].dim }
 
@@ -21,6 +26,11 @@ pub fn Vocab.dim(v: Vocab, unit: u32) -> Dim { v.units[unit.to_u64()].dim }
 /// reads differently there (`m` is minutes next to a time).
 pub fn Vocab.convert(v: Vocab, x: Value, to: u32) -> Option<Value> {
     if x.unit == to { return .Some(x) }
+    // A rate converts its amount: `50 km/h in mi` is 31.07 mi/h.
+    if x.per != NO_UNIT {
+        let amount = v.convert(Value { n: x.n, unit: x.unit }, to)?
+        return .Some(Value { n: amount.n, unit: amount.unit, per: x.per })
+    }
     if x.unit == NO_UNIT { return .Some(Value { n: x.n, unit: to }) }
     if to == NO_UNIT { return .Some(Value { n: x.n }) }
     let from = v.reread(x.unit, v.dim(to)).to_u64()
@@ -30,9 +40,24 @@ pub fn Vocab.convert(v: Vocab, x: Value, to: u32) -> Option<Value> {
     .Some(Value { n: (base - v.units[dest].offset) / v.units[dest].factor, unit: to })
 }
 
+/// A rate in `unit` per `per`: `50 km/h in mi/h`.
+pub fn Vocab.convert_rate(v: Vocab, x: Value, unit: u32, per: u32) -> Option<Value> {
+    if x.per == NO_UNIT || v.dim(x.per) != v.dim(per) { return .None }
+    let amount = v.convert(Value { n: x.n, unit: x.unit }, unit)?
+    let n = amount.n * v.units[per.to_u64()].factor / v.units[x.per.to_u64()].factor
+    .Some(Value { n, unit: amount.unit, per })
+}
+
 /// `a + b` (`sign` 1) or `a - b` (`sign` -1). Adding a percentage to a value scales it
 /// (`200 + 10%` is 220); units convert to the left side's unit.
 pub fn Vocab.add(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value> {
+    if a.per != NO_UNIT || b.per != NO_UNIT {
+        // Rates add when they are per the same thing; a plain number joins the rate.
+        if a.per != b.per && !a.plain() && !b.plain() { return .None }
+        let per = if a.per != NO_UNIT { a.per } else { b.per }
+        let s = v.add(Value { n: a.n, unit: a.unit, pct: a.pct }, Value { n: b.n, unit: b.unit, pct: b.pct }, sign)?
+        return .Some(Value { n: s.n, unit: s.unit, pct: s.pct, per })
+    }
     if v.dim(a.unit) is .Clock || v.dim(b.unit) is .Clock { return v.add_clock(a, b, sign) }
     if b.pct && !a.pct { return .Some(a.with_n(a.n * (1.0 + sign * b.n))) }
     if a.pct {
@@ -64,28 +89,62 @@ priv fn Vocab.add_clock(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value
     .Some(Value { n: std.f64.rem_euclid(clock.n + sign * secs.n, 86400.0), unit: v.clock })
 }
 
-/// Multiplying by a percentage gives a plain number (`50% × 30` is 15). Two values with
-/// units do not multiply: Napkin has no compound units yet.
+/// Multiplying by a percentage gives a plain number (`50% × 30` is 15). A rate times what
+/// it is per cancels (`$25/h × 14 h` is $350), lengths make an area, and an amount of money
+/// times a quantity is an implicit rate (`$30 × 4 days` is $120). Other pairs of units do
+/// not multiply.
 pub fn Vocab.mul(v: Vocab, a: Value, b: Value) -> Option<Value> {
     if v.dim(a.unit) is .Clock || v.dim(b.unit) is .Clock { return .None }
-    if a.unit != NO_UNIT && b.unit != NO_UNIT { return .None }
+    if a.per != NO_UNIT || b.per != NO_UNIT {
+        let (r, q) = if a.per != NO_UNIT { (a, b) } else { (b, a) }
+        if q.per != NO_UNIT || q.pct { return .None }
+        if q.unit == NO_UNIT { return .Some(r.with_n(r.n * q.n)) }
+        let qq = v.convert(q, r.per)?
+        return .Some(Value { n: r.n * qq.n, unit: r.unit })
+    }
+    if a.unit != NO_UNIT && b.unit != NO_UNIT {
+        if v.dim(a.unit) is .Currency && !(v.dim(b.unit) is .Currency) { return .Some(Value { n: a.n * b.n, unit: a.unit }) }
+        if v.dim(b.unit) is .Currency && !(v.dim(a.unit) is .Currency) { return .Some(Value { n: a.n * b.n, unit: b.unit }) }
+        if v.dim(a.unit) is .Length && v.dim(b.unit) is .Length { return v.area(a, b) }
+        return .None
+    }
     let unit = if a.unit != NO_UNIT { a.unit } else { b.unit }
     let _ = v
     .Some(Value { n: a.n * b.n, unit, span: a.span || b.span })
 }
 
-/// Dividing two values of one dimension gives a plain ratio (`1 km / 100 m` is 10).
+/// Dividing two values of one dimension gives a plain ratio (`1 km / 100 m` is 10), and
+/// of two dimensions a rate (`100 km / 2 h` is 50 km/h).
 pub fn Vocab.div(v: Vocab, a: Value, b: Value) -> Option<Value> {
     if v.dim(a.unit) is .Clock || v.dim(b.unit) is .Clock { return .None }
+    if b.per != NO_UNIT { return .None }
+    if a.per != NO_UNIT {
+        if b.unit != NO_UNIT { return .None }
+        return .Some(a.with_n(a.n / b.n))
+    }
     if b.unit != NO_UNIT {
-        if a.unit == NO_UNIT { return .None }
-        let same = v.convert(b, a.unit)?
-        return .Some(Value.num(a.n / same.n))
+        if a.unit == NO_UNIT || a.pct || b.pct { return .None }
+        if v.convert(b, a.unit) is .Some(same) { return .Some(Value.num(a.n / same.n)) }
+        if v.dim(a.unit) == v.dim(b.unit) { return .None }
+        return .Some(Value { n: a.n / b.n, unit: a.unit, per: b.unit })
     }
     .Some(Value { n: a.n / b.n, unit: a.unit, pct: a.pct && !b.pct, span: a.span })
 }
 
+/// Two lengths make an area: in the left side's square unit when there is one (`ft²`),
+/// else in square metres.
+priv fn Vocab.area(v: Vocab, a: Value, b: Value) -> Option<Value> {
+    let bb = v.convert(b, a.unit)?
+    let square: str = v.units[a.unit.to_u64()].symbol.clone()
+    square.push("²")
+    let sq = v.unit_symbol(square)
+    if sq != NO_UNIT { return .Some(Value { n: a.n * bb.n, unit: sq }) }
+    let f = v.units[a.unit.to_u64()].factor
+    .Some(Value { n: a.n * f * bb.n * f, unit: v.unit_symbol("m²") })
+}
+
 pub fn Vocab.modulo(v: Vocab, a: Value, b: Value) -> Option<Value> {
+    if a.per != NO_UNIT || b.per != NO_UNIT { return .None }
     if b.unit != NO_UNIT {
         if a.unit == NO_UNIT { return .None }
         let same = v.convert(b, a.unit)?
@@ -96,6 +155,6 @@ pub fn Vocab.modulo(v: Vocab, a: Value, b: Value) -> Option<Value> {
 
 pub fn Vocab.pow(v: Vocab, a: Value, b: Value) -> Option<Value> {
     let _ = v
-    if a.unit != NO_UNIT || b.unit != NO_UNIT { return .None }
+    if a.unit != NO_UNIT || b.unit != NO_UNIT || a.per != NO_UNIT || b.per != NO_UNIT { return .None }
     .Some(Value.num(std.f64.pow(a.n, b.n)))
 }

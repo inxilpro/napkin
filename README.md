@@ -18,18 +18,24 @@ flights + hotel + food           $2,222.80
 
 ## What it understands
 
-- Arithmetic with `+ - * / ^ mod`, parentheses, and the words `plus`, `minus`, `times`,
-  `multiplied by`, `divided by`, `to the power of`, plus `×`, `÷` and `−`.
+- Arithmetic with `+ - * / ^ mod !`, parentheses, and the words `plus`, `minus`, `times`,
+  `multiplied by`, `divided by`, `to the power of`, `squared`, `cubed`, plus `×`, `÷` and `−`.
+  `2(3 + 4)`, `3x4` and `2x` (for a variable `x`) multiply.
+- Solving for `what`: `40 is what % of 90` is 44.44%, `$150 is 25% on what` is $120, and
+  `5% of what is 6` is 120.
 - Percentages: `10% of 200`, `200 + 10%`, `10% off 200`, `10% on 200`, `0.35 as %`,
   `20 as % of 200`.
 - Units of length, mass, time, data (decimal and binary), temperature, volume, area and angle,
   with conversion by `in`, `to` or `as`, and currencies (`$ € £ ¥ ₹`, `usd`, `euros`...). There
   are no exchange rates yet, so mixing currencies gives no answer.
+- Rates and areas: `60 mph`, `$25/hour * 14 hours` is $350, `100 km / 2 hours` is 50 km/h,
+  and `10 m × 10 m` is 100 m². `in hr min` splits a duration into parts.
 - Quantities written side by side add up: `4h 54m` is `4 hr 54 min`, `5 ft 3 in` is
   `5.25 ft`, and `1h20m + 45m` is `2 hr 5 min`. Next to a time, `m` means minutes.
 - Times of day: `2:47 PM`, `14:30`, `2pm`, `3p`, `noon`, `midnight` and `now`. Subtracting
   two gives the time between them (`now - 2:47pm`), and adding a duration gives a time
-  (`9:30am + 1h 15m`). `noon` and `midnight` mean the nearest one, so at 11 pm `midnight`
+  (`9:30am + 1h 15m`), and `7:30 to 20:45` or `4pm to 3am` gives the time from one to the
+  next. `noon` and `midnight` mean the nearest one, so at 11 pm `midnight`
   is tonight and at 1 am it was last night. Lines that use them, or `now`, stay current
   while the sheet is open.
 - Multipliers (`3k`, `2.5 million`, `2 dozen`), constants (`pi`, `e`) and functions (`sqrt`,
@@ -38,6 +44,8 @@ flights + hotel + food           $2,222.80
   `sum`/`total` and `average` over the block of lines above (up to a blank line or heading).
 - Notes stay out of the way: other words are commentary (`3 apples + 4 apples`), and `label:`,
   `// comments`, `"quoted text"` and `# headings` are ignored.
+- Lines Napkin could read more than one way have no answer rather than a wrong one: dates
+  (`Dec 25 + 3`, `today`), `1,5`, and mixed currencies.
 
 Typing the first three letters of a variable defined above shows the rest of its name;
 Tab or Right accepts it.

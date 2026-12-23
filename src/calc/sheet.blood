@@ -54,9 +54,18 @@ pub fn calculate_line(v: Vocab, mut scope: Scope, line: str) -> LineResult {
         r.name = name
     }
     scope.prev = .Some(x)
-    scope.block.push(x)
+    // A total is not one of the amounts it totals: `average` after `sum` ignores the sum.
+    if !reads_total(v, line, r.tokens) { scope.block.push(x) }
     r.answer = v.format(x)
     r
+}
+
+priv fn reads_total(v: Vocab, line: str, toks: Vec<Token>) -> bool {
+    for t in toks {
+        if t.kind is .Text { continue }
+        if v.lookup(line[t.start..t.end]) is .Some(.Sum | .Average) { return true }
+    }
+    false
 }
 
 /// Whether `line` reads `now`, or a variable that did: the answer then changes with time.

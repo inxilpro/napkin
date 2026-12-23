@@ -49,6 +49,18 @@ pub enum Meaning {
     /// Totals of the answers above, back to the last blank line, heading or divider.
     Sum
     Average
+    /// `is` and `what`, for solving: `40 is what % of 90`, `5% of what is 6`.
+    Is
+    What
+    /// A unit per unit in one word (`mph`).
+    Rate(u32, u32)
+    /// A power after a number: `5 squared`, `2 cubed`.
+    Power(f64)
+    /// A month name, which makes a date beside a number (`Dec 25`).
+    Month
+    /// A word for a date or day (`today`, `Friday`). Napkin has no dates yet, so a line
+    /// with one gets no answer rather than a wrong one.
+    Date
 }
 
 /// Every unit and phrase the calculator knows. Built once at launch; adding a unit,
@@ -100,6 +112,17 @@ pub fn Vocab.standard() -> Vocab {
     v.words("average, avg, mean", .Average)
     v.words("pi", .Constant(std.f64.PI))
     v.words("e", .Constant(std.f64.E))
+    v.words("half, a half", .Constant(0.5))
+    v.words("squared", .Power(2.0))
+    v.words("cubed", .Power(3.0))
+    v.words("a quarter, quarter", .Constant(0.25))
+    v.words("is, are, was, equals", .Is)
+    v.words("what", .What)
+    v.words("at", .Op('*'))
+
+    // Dates are not supported yet; see `Meaning.Date`.
+    v.words("jan, january, feb, february, mar, march, apr, april, may, jun, june, jul, july, aug, august, sep, sept, september, oct, october, nov, november, dec, december", .Month)
+    v.words("today, tomorrow, yesterday, monday, tuesday, wednesday, thursday, friday, saturday, sunday, next week, last week, next month, last month, next year, last year, from now, ago", .Date)
 
     // Multipliers.
     v.words("=k, thousand, thousands", .Scale(1000.0))
@@ -154,6 +177,8 @@ pub fn Vocab.standard() -> Vocab {
     v.unit("months", "month, months", .Time, 2629746.0)
     v.unit("years", "yr, yrs, year, years", .Time, 31556952.0)
     v.reads_as("m", "min")
+    v.rate("mph, miles per hour", "mi", "h")
+    v.rate("kph, kmh, kilometers per hour, kilometres per hour", "km", "h")
 
     // Times of day. The lexer reads `2:47 pm`; `now` comes from the scope.
     v.clock = v.units.len().to_u32()
@@ -263,6 +288,13 @@ pub fn Vocab.reread(v: Vocab, unit: u32, dim: Dim) -> u32 {
     if v.dim(unit) == dim { return unit }
     for r in v.rereads { if r.from == unit && v.dim(r.to) == dim { return r.to } }
     unit
+}
+
+/// Registers words for a rate: `v.rate("mph", "mi", "h")`.
+pub fn Vocab.rate(mut v: Vocab, names: str, unit: str, per: str) {
+    let u = v.unit_symbol(unit)
+    let p = v.unit_symbol(per)
+    if u != NO_UNIT && p != NO_UNIT { v.words(names, .Rate(u, p)) }
 }
 
 /// The meaning of `phrase` (words joined by single spaces), checking the exact spelling

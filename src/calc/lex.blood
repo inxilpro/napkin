@@ -76,6 +76,14 @@ pub fn lex(line: str) -> Vec<Token> {
         }
         if is_digit(c) || (c == '.' && i + 1 < n && is_digit(line.byte(i + 1))) {
             let (end, value) = scan_number(line, i)
+            // `1,5` and `1.2.3` could be read several ways, so they read as no number.
+            if end + 1 < n && (line.byte(end) == ',' || line.byte(end) == '.') && is_digit(line.byte(end + 1)) {
+                let j = end
+                while j < n && (is_digit(line.byte(j)) || line.byte(j) == ',' || line.byte(j) == '.') { j += 1 }
+                out.push(Token { kind: .Number, start: i, end: j, num: std.f64.NAN })
+                i = j
+                continue
+            }
             out.push(Token { kind: .Number, start: i, end, num: value })
             i = end
             continue
@@ -102,6 +110,12 @@ pub fn lex(line: str) -> Vec<Token> {
             else if c == ',' { .Comma }
             else if op_byte(line, i) > 0 { .Op }
             else { .Text }
+        // `5!` is a factorial.
+        if c == '!' && out.len() > 0 && out[out.len() - 1].end == i && (out[out.len() - 1].kind is .Number | .RParen) {
+            out.push(Token { kind: .Op, start: i, end: i + 1, num: 33.0 })
+            i += 1
+            continue
+        }
         if kind is .Op {
             let (op, len) = op_at(line, i)
             out.push(Token { kind: .Op, start: i, end: i + len, num: op.to_f64() })
@@ -239,6 +253,8 @@ priv fn word_end(line: str, from: u64, glued: bool) -> u64 {
     while i < n {
         let c = line.byte(i)
         if glued && is_digit(c) && starts_part(line, i) { break }
+        // `3x4` multiplies.
+        if glued && is_digit(c) && i == from + 1 && (line.byte(from) | 32) == 'x' { break }
         if is_alpha(c) || is_digit(c) || c == '_' { i += 1; continue }
         if c >= 0xC0 && currency_at(line, i) == 0 && !is_op_scalar(line, i) { i += utf8_width(c); continue }
         if c >= 0x80 && c < 0xC0 { i += 1; continue }

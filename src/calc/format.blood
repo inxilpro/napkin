@@ -1,7 +1,20 @@
 namespace napkin.calc
 
-/// How an answer reads in the answer column: `1,234.5`, `20%`, `$12.50`, `3.2 km`.
+/// How an answer reads in the answer column: `1,234.5`, `20%`, `$12.50`, `3.2 km`,
+/// `50 km/h`.
 pub fn Vocab.format(v: Vocab, x: Value) -> str {
+    let out = v.format_amount(x)
+    if x.per != NO_UNIT && !out.is_empty() {
+        // A per unit reads in the singular: `$30.00/day`, not `/days`.
+        let sym = v.units[x.per.to_u64()].symbol
+        let n = if sym.len() > 2 && sym.ends_with("s") { sym.len() - 1 } else { sym.len() }
+        out.push("/")
+        out.push(sym[0..n])
+    }
+    out
+}
+
+priv fn Vocab.format_amount(v: Vocab, x: Value) -> str {
     let out: str = ""
     if !std.f64.is_finite(x.n) { return out }
     if x.pct {

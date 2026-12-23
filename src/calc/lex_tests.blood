@@ -22,7 +22,10 @@ test "numbers with grouping, decimals and exponents" {
 }
 
 test "a comma only groups exactly three digits" {
-    assert kinds("1,23") == "num , num"
+    // `1,23` might be 1.23 or 123, so it reads as no number.
+    assert kinds("1,23") == "num"
+    assert !std.f64.is_finite(lex("1,23")[0].num)
+    assert kinds("1, 23") == "num , num"
     assert lex("12,000,000")[0].num == 12000000.0
 }
 

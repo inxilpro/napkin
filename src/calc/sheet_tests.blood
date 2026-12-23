@@ -236,3 +236,50 @@ test "a trailing operator keeps the answer so far" {
     assert answer("12 +") == "12"
     assert answer("5 km in") == "5 km"
 }
+
+test "solving for what" {
+    assert answer("40 is what % of 90") == "44.44%"
+    assert answer("$150 is 25% on what") == "$120.00"
+    assert answer("5% of what is 6") == "120"
+    assert answer("what is 20% of 50") == "10"
+    assert answer("the total is 5") == "5"
+}
+
+test "rates and areas" {
+    assert answer("$25/hour * 14 hours of work") == "$350.00"
+    assert answer("60 mph") == "60 mi/h"
+    assert answer("100 km / 2 hours") == "50 km/h"
+    assert answer("60 mph * 2 hours") == "120 mi"
+    assert answer("$30 × 4 days") == "$120.00"
+    assert answer("10m × 10m") == "100 m²"
+    assert answer("10 km per h") == "10 km/h"
+    assert answers("rate = $25/hour\nrate * 40 hours") == "$25.00/h | $1,000.00"
+}
+
+test "intervals between times of day" {
+    assert answer("7:30 to 20:45") == "13 hr 15 min"
+    assert answer("4pm to 3am") == "11 hr"
+    assert answer("1.5 hours in hr min") == "1 hr 30 min"
+}
+
+test "lines that could be read wrong have no answer" {
+    assert answer("Dec 25 + 3") == ""
+    assert answer("today + 3 days") == ""
+    assert answer("1,5") == ""
+    assert answer("1.2.3") == ""
+    assert answer("€10 + $10") == ""
+    assert answer("may") == ""
+    assert answer("2.5!") == ""
+}
+
+test "math notation" {
+    assert answer("5!") == "120"
+    assert answer("10 % 3") == "1"
+    assert answer("2(3 + 4)") == "14"
+    assert answer("(1 + 2)(3 + 4)") == "21"
+    assert answer("I paid 40 (for 2 tickets)") == "2"
+    assert answer("3x4") == "12"
+    assert answer("-2 ^ 2") == "-4"
+    assert answers("x = 5\nx squared\n2x") == "5 | 25 | 10"
+    assert answers("$10\n$20\nsum\naverage") == "$10.00 | $20.00 | $30.00 | $15.00"
+}

@@ -17,6 +17,17 @@ pub enum Term {
     Percent
     LParen
     RParen
+    /// `is` and `what` in `40 is what % of 90`.
+    Is
+    What
+    /// A rate in one word: `60 mph`.
+    Rate(u32, u32)
+    /// `squared`, `cubed`
+    Power(f64)
+    /// A month name; `classify` keeps it only beside a number.
+    Month
+    /// Something Napkin cannot calculate yet (a date), so the line has no answer.
+    Unsupported
 }
 
 /// Everything a line can refer to: variables, the previous answer, and the answers in the
@@ -39,14 +50,21 @@ pub fn Scope.new() -> Scope { Scope { vars: Map.new() } }
 /// commentary (`3 apples + 4 apples`).
 pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u64) -> Vec<Term> {
     let terms: Vec<Term> = []
+    // Indexes into `terms` of the word `in`, which may mean inches.
+    let ins: Vec<u64> = []
     let i = from
     while i < toks.len() {
         let t = toks[i]
         match t.kind {
-            .Number => terms.push(.Val(Value.num(t.num)))
+            .Number => terms.push(if std.f64.is_finite(t.num) { Term.Val(Value.num(t.num)) } else { Term.Unsupported })
             .Clock => terms.push(.Val(Value { n: t.num, unit: v.clock }))
             .Op => terms.push(.Op(t.num.to_u8()))
-            .LParen => terms.push(.LParen)
+            .LParen => {
+                // `2(3 + 4)` and `(1 + 2)(3 + 4)` multiply. `40 (for 2 tickets)` does not.
+                let after = i + 1 < toks.len() && (toks[i + 1].kind is .Number | .LParen | .Currency | .Op)
+                if i > from && (toks[i - 1].kind is .Number | .RParen) && after { terms.push(.Op('*')) }
+                terms.push(.LParen)
+            }
             .RParen => terms.push(.RParen)
             .Percent => terms.push(.Percent)
             .Currency => {
@@ -60,9 +78,20 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
                     i += 1
                     continue
                 }
-                let kind = term_kind(term)
+                // A month is a date only beside a number (`Dec 25`, `25 May`); otherwise
+                // `may` and `march` are words.
+                let dated = term is .Some(.Month) && ((i > 0 && toks[i - 1].kind is .Number)
+                    || (i + k < toks.len() && toks[i + k].kind is .Number))
+                let kind = if term is .Some(.Month) && !dated { Kind.Text } else { term_kind(term) }
                 for j in i..i + k { toks[j].kind = kind }
-                if term is .Some(tm) { terms.push(tm) }
+                if term is .Some(.Month) {
+                    if dated { terms.push(.Unsupported) }
+                } else if term is .Some(tm) {
+                    // `2x` multiplies a number by the variable glued to it.
+                    if tm is .Val(_) && i > from && toks[i - 1].kind is .Number && toks[i - 1].end == t.start { terms.push(.Op('*')) }
+                    if tm is .Convert && k == 1 && t.end - t.start == 2 && (line.byte(t.start) | 32) == 'i' && (line.byte(t.start + 1) | 32) == 'n' { ins.push(terms.len()) }
+                    terms.push(tm)
+                }
                 i += k
                 continue
             }
@@ -70,7 +99,7 @@ pub fn classify(v: Vocab, scope: Scope, line: str, mut toks: Vec<Token>, from: u
         }
         i += 1
     }
-    read_in_as_inches(v, mut terms)
+    read_in_as_inches(v, mut terms, ins)
     terms
 }
 
@@ -79,6 +108,7 @@ priv fn term_kind(term: Option<Term>) -> Kind {
     match term {
         .Some(.Val(_)) => .Variable
         .Some(.Unit(_)) => .Unit
+        .Some(.Rate(_, _)) => .Unit
         .Some(.Scale(_)) => .Unit
         .Some(.Func(_)) => .Function
         .Some(.Op(_)) => .Keyword
@@ -121,6 +151,12 @@ priv fn meaning_term(v: Vocab, scope: Scope, m: Meaning) -> Option<Term> {
         .Now => if scope.now >= 0.0 { .Some(.Val(Value { n: scope.now, unit: v.clock })) } else { .None }
         .Sum => .Some(.Val(total(v, scope.block, false)))
         .Average => .Some(.Val(total(v, scope.block, true)))
+        .Is => .Some(.Is)
+        .What => .Some(.What)
+        .Rate(u, per) => .Some(.Rate(u, per))
+        .Power(k) => .Some(.Power(k))
+        .Month => .Some(.Month)
+        .Date => .Some(.Unsupported)
     }
 }
 
@@ -165,10 +201,10 @@ priv fn join_words(line: str, toks: Vec<Token>, at: u64, k: u64) -> view str fro
 
 /// `in` is both "convert to" and inches. After a number, with no unit or `%` after it
 /// (`5 in`, `6 in + 2 in`), it means inches.
-priv fn read_in_as_inches(v: Vocab, mut terms: Vec<Term>) {
+priv fn read_in_as_inches(v: Vocab, mut terms: Vec<Term>, ins: Vec<u64>) {
     let inch = if v.lookup("inch") is .Some(.Unit(u)) { u } else { return }
-    for i in 1..terms.len() {
-        if !(terms[i] is .Convert) || !(terms[i - 1] is .Val(_)) { continue }
+    for i in ins {
+        if i == 0 || !(terms[i - 1] is .Val(_)) { continue }
         let next_is_target = i + 1 < terms.len() && (terms[i + 1] is .Unit(_) | .Percent)
         if !next_is_target { terms[i] = .Unit(inch) }
     }
@@ -181,17 +217,79 @@ priv fn read_in_as_inches(v: Vocab, mut terms: Vec<Term>) {
 pub struct Parser {
     pub terms: Vec<Term>
     pub pos: u64 = 0
+    /// An operator could not combine its sides (`5 km + 2 kg`, `$25 to 5`). The line then
+    /// has no answer: falling back to a later fragment would show a wrong one.
+    pub broken: bool = false
 }
 
+/// The answer for a line's terms: a solved `what` when there is one (`40 is what % of 90`),
+/// else the last expression that evaluates. Lines with an unsupported term (a date) have
+/// no answer.
 pub fn evaluate(v: Vocab, move terms: Vec<Term>) -> Option<Value> {
+    let what = false
+    let is_at = terms.len()
+    for i in 0..terms.len() {
+        if terms[i] is .Unsupported { return .None }
+        if terms[i] is .What { what = true }
+        if terms[i] is .Is && is_at == terms.len() { is_at = i }
+    }
+    if what { return solve(v, terms, is_at) }
+    // Without `what`, `is` is commentary: `the total is 5`.
+    let kept: Vec<Term> = []
+    for t in terms { if !(t is .Is) { kept.push(t) } }
+    run(v, move kept)
+}
+
+priv fn run(v: Vocab, move terms: Vec<Term>) -> Option<Value> {
     let p = Parser { terms }
     let last: Option<Value> = .None
     while p.pos < p.terms.len() {
         let start = p.pos
         if parse_expr(v, mut p, 0) is .Some(x) { last = .Some(x) }
+        if p.broken { return .None }
         if p.pos == start { p.pos += 1 }
     }
     last
+}
+
+/// Solves `A is B` for the `what` on one side: `40 is what % of 90` is 44.44%,
+/// `$150 is 25% on what` is $120, `5% of what is 6` is 120. The side with `what` must be
+/// linear in it, which the evaluator checks at three points instead of rearranging terms.
+priv fn solve(v: Vocab, terms: Vec<Term>, is_at: u64) -> Option<Value> {
+    if is_at >= terms.len() { return .None }
+    let left = terms.slice(0, is_at)
+    let right = terms.slice(is_at + 1, terms.len())
+    let left_has = has_what(left)
+    if left_has == has_what(right) { return .None }
+    let expr = if left_has { left.clone() } else { right.clone() }
+    let target = if left_has { right } else { left }
+    let r = run(v, move target)?
+    let l0 = run(v, with_what(expr, 0.0))?
+    let l1 = run(v, with_what(expr, 1.0))?
+    let l2 = run(v, with_what(expr, 2.0))?
+    let d1 = v.add(l1, l0, -1.0)?
+    let d2 = v.add(l2, l0, -1.0)?
+    if d1.n == 0.0 || (d2.n - 2.0 * d1.n).abs() > 0.000000001 * d1.n.abs() { return .None }
+    let w = v.div(v.add(r, l0, -1.0)?, d1)?
+    // `what %` asks for a percentage.
+    if percent_what(expr) { return .Some(Value { n: w.n / 100.0, pct: true }) }
+    .Some(w)
+}
+
+priv fn has_what(terms: Vec<Term>) -> bool {
+    for t in terms { if t is .What { return true } }
+    false
+}
+
+priv fn percent_what(terms: Vec<Term>) -> bool {
+    for i in 1..terms.len() { if terms[i - 1] is .What && terms[i] is .Percent { return true } }
+    false
+}
+
+priv fn with_what(terms: Vec<Term>, w: f64) -> Vec<Term> {
+    let out: Vec<Term> = []
+    for t in terms { out.push(if t is .What { Term.Val(Value.num(w)) } else { t }) }
+    out
 }
 
 priv fn peek(p: Parser) -> Option<Term> { p.terms.get_cloned(p.pos) }
@@ -205,40 +303,58 @@ priv fn parse_expr(v: Vocab, mut p: Parser, min_bp: u8) -> Option<Value> {
         p.pos += 1
         // A trailing operator (`12 +` while typing) keeps the answer so far.
         if p.pos >= p.terms.len() { break .Some(x) }
-        let next = match t {
-            .Op(c) => {
-                let rhs = parse_expr(v, mut p, rbp)?
-                binary(v, c, x, rhs)?
+        let next: Option<Value> = match t {
+            .Convert => if is_clock(v, x) && next_is_clock(v, p) { interval(v, mut p, x, rbp) } else { convert_to(v, mut p, x) }
+            _ => {
+                let .Some(rhs) = parse_expr(v, mut p, rbp) else {
+                    p.broken = true
+                    break .None
+                }
+                infix(v, t, x, rhs)
             }
-            .Of => {
-                let rhs = parse_expr(v, mut p, rbp)?
-                if x.pct { rhs.with_n(rhs.n * x.n) } else { v.mul(x, rhs)? }
-            }
-            .Off => {
-                let rhs = parse_expr(v, mut p, rbp)?
-                if !x.pct { break .None }
-                rhs.with_n(rhs.n * (1.0 - x.n))
-            }
-            .On => {
-                let rhs = parse_expr(v, mut p, rbp)?
-                if !x.pct { break .None }
-                rhs.with_n(rhs.n * (1.0 + x.n))
-            }
-            .Convert => convert_to(v, mut p, x)?
-            _ => x
         }
-        continue(next)
+        let .Some(y) = next else {
+            p.broken = true
+            break .None
+        }
+        continue(y)
     }
+}
+
+priv fn infix(v: Vocab, t: Term, x: Value, rhs: Value) -> Option<Value> {
+    match t {
+        .Op(c) => binary(v, c, x, rhs)
+        .Of => if x.pct { .Some(rhs.with_n(rhs.n * x.n)) } else { v.mul(x, rhs) }
+        .Off => if x.pct { .Some(rhs.with_n(rhs.n * (1.0 - x.n))) } else { .None }
+        .On => if x.pct { .Some(rhs.with_n(rhs.n * (1.0 + x.n))) } else { .None }
+        .Percent => v.modulo(x, rhs)
+        _ => .None
+    }
+}
+
+priv fn is_clock(v: Vocab, x: Value) -> bool { v.dim(x.unit) is .Clock }
+
+priv fn next_is_clock(v: Vocab, p: Parser) -> bool {
+    if peek(p) is .Some(.Val(y)) { is_clock(v, y) } else { false }
+}
+
+/// `7:30 to 20:45` and `4pm to 3am`: the time from one to the next, forward past midnight.
+priv fn interval(v: Vocab, mut p: Parser, from: Value, rbp: u8) -> Option<Value> {
+    let to = parse_expr(v, mut p, rbp)?
+    if !is_clock(v, to) { return .None }
+    .Some(Value { n: std.f64.rem_euclid(to.n - from.n, 86400.0), unit: v.unit_symbol("s"), span: true })
 }
 
 /// Left and right binding power of an infix term; 0 ends the expression.
 priv fn binding(t: Term) -> (u8, u8) {
     match t {
         .Convert => (5, 6)
-        .Op(c) => if c == '+' || c == '-' { (10, 11) }
+        .Op(c) => if c == '!' { (0, 0) }
+            else if c == '+' || c == '-' { (10, 11) }
             else if c == '^' { (31, 30) }
             else { (20, 21) }
         .Of | .Off | .On => (25, 26)
+        .Percent => (20, 21)
         _ => (0, 0)
     }
 }
@@ -257,7 +373,20 @@ priv fn convert_to(v: Vocab, mut p: Parser, x: Value) -> Option<Value> {
     let t = peek(p)?
     p.pos += 1
     match t {
-        .Unit(u) => v.convert(x, u)
+        .Unit(u) => {
+            // `in mi/h` names a rate.
+            if peek(p) is .Some(.Op('/')) && p.terms.get_cloned(p.pos + 1) is .Some(.Unit(w)) {
+                p.pos += 2
+                return v.convert_rate(x, u, w)
+            }
+            let y = v.convert(x, u)?
+            // `in hr min` asks for a duration in parts.
+            let parts = v.dim(u) is .Time && p.terms.get_cloned(p.pos) is .Some(.Unit(w)) && v.dim(w) is .Time
+            if !parts { return .Some(y) }
+            while p.terms.get_cloned(p.pos) is .Some(.Unit(w)) && v.dim(w) is .Time { p.pos += 1 }
+            .Some(Value { n: y.n, unit: y.unit, span: true })
+        }
+        .Rate(u, w) => v.convert_rate(x, u, w)
         .Percent => {
             if peek(p) is .Some(.Of) {
                 p.pos += 1
@@ -278,7 +407,8 @@ priv fn parse_prefix(v: Vocab, mut p: Parser) -> Option<Value> {
         .Val(x) => x
         .Op(c) => {
             if c != '-' && c != '+' { return .None }
-            let inner = parse_expr(v, mut p, 40)?
+            // Below `^`, so `-2 ^ 2` is -4 as in math.
+            let inner = parse_expr(v, mut p, 29)?
             if c == '-' { inner.with_n(0.0 - inner.n) } else { inner }
         }
         .LParen => {
@@ -290,7 +420,7 @@ priv fn parse_prefix(v: Vocab, mut p: Parser) -> Option<Value> {
         .Currency(u) => {
             let amount = parse_expr(v, mut p, 40)?
             if amount.unit != NO_UNIT { return .None }
-            Value { n: amount.n, unit: u }
+            Value { n: amount.n, unit: u, per: amount.per }
         }
         .Func(f) => {
             let arg = parse_expr(v, mut p, 40)?
@@ -330,6 +460,9 @@ priv fn postfix(v: Vocab, mut p: Parser, x: Value) -> Value {
         match t {
             .Percent => {
                 if y.pct { break y }
+                // `10 % 3` between plain numbers is the remainder.
+                if y.unit == NO_UNIT && p.terms.get_cloned(p.pos + 1) is .Some(.Val(n))
+                    && n.unit == NO_UNIT && !n.pct && !(p.terms.get_cloned(p.pos + 2) is .Some(.Percent)) { break y }
                 p.pos += 1
                 continue(Value { n: y.n / 100.0, unit: y.unit, pct: true })
             }
@@ -337,14 +470,45 @@ priv fn postfix(v: Vocab, mut p: Parser, x: Value) -> Value {
                 p.pos += 1
                 continue(y.with_n(y.n * s))
             }
+            .Power(k) => {
+                p.pos += 1
+                let .Some(z) = v.pow(y, Value.num(k)) else { break Value.num(std.f64.NAN) }
+                continue(z)
+            }
             .Unit(u) => {
                 if y.unit != NO_UNIT || y.pct { break y }
                 p.pos += 1
                 continue(Value { n: y.n, unit: u })
             }
+            .Rate(u, per) => {
+                if y.unit != NO_UNIT || y.pct { break y }
+                p.pos += 1
+                continue(Value { n: y.n, unit: u, per })
+            }
+            // `$25/hour`, `10 km per h`: a unit right after `/` makes a rate, binding
+            // tighter than `*` so `14 h at $25/h` multiplies by the rate.
+            .Op(c) => {
+                if c == '!' {
+                    p.pos += 1
+                    continue(Value.num(factorial(y)))
+                }
+                if c != '/' || y.per != NO_UNIT || y.pct { break y }
+                let .Some(.Unit(u)) = p.terms.get_cloned(p.pos + 1) else { break y }
+                p.pos += 2
+                continue(Value { n: y.n, unit: y.unit, per: u })
+            }
             _ => break y
         }
     }
+}
+
+/// `n!` for a whole number up to 170 (past that it overflows); otherwise not a number.
+priv fn factorial(x: Value) -> f64 {
+    if x.unit != NO_UNIT || x.pct || x.n < 0.0 || x.n > 170.0 || x.n != std.f64.round(x.n) { return std.f64.NAN }
+    let r: f64 = 1.0
+    let k: f64 = 2.0
+    while k <= x.n { r = r * k; k += 1.0 }
+    r
 }
 
 priv fn angle_base(v: Vocab) -> u32 {
