@@ -46,7 +46,7 @@ pub enum Term {
 
 /// Why a line has no answer, shown dimmed where the answer would be.
 @derive(Copy, Eq)
-pub enum Why { Ambiguous, Compare, NoDate, Vague, BadDate, NoLine, Unanswered, NoZone }
+pub enum Why { Ambiguous, Compare, NoDate, Vague, BadDate, NoLine, Unanswered, NoZone, NoClip }
 
 pub fn why_text(w: Why) -> str {
     match w {
@@ -58,6 +58,7 @@ pub fn why_text(w: Why) -> str {
         .NoLine => "no such line above"
         .Unanswered => "that line has no answer"
         .NoZone => "time zone unknown"
+        .NoClip => "no number on the clipboard"
     }
 }
 
@@ -76,6 +77,8 @@ pub struct Scope {
     /// Seconds local time is east of UTC, and each zone's current offset (see `Here`).
     pub utc_offset: f64 = std.f64.NAN
     pub zone_offsets: Vec<f64> = []
+    /// The text on the clipboard, for `clipboard`.
+    pub clipboard: str = ""
     /// The answer of each line above, for `line 3`.
     pub lines: Vec<Option<Value>> = []
     /// Lowercased names of variables whose values came from `now`.
@@ -234,6 +237,7 @@ priv fn meaning_term(v: Vocab, scope: Scope, m: Meaning) -> Option<Term> {
         .DateWord => if std.f64.is_finite(scope.utc_offset) { .Some(.DateWord(scope.utc_offset)) } else { .None }
         // `classify` handles `time in` itself.
         .TimeIn => .None
+        .Clipboard => if clipboard_value(v, scope) is .Some(x) { .Some(.Val(x)) } else { .Some(.Unsupported(.NoClip)) }
         .Of => .Some(.Of)
         .Off => .Some(.Off)
         .On => .Some(.On)
@@ -257,6 +261,24 @@ priv fn meaning_term(v: Vocab, scope: Scope, m: Meaning) -> Option<Term> {
         .Since => if std.f64.is_finite(scope.today) { .Some(.Since(scope.today)) } else { .Some(.Unsupported(.NoDate)) }
         .Date => .Some(.Unsupported(.Vague))
     }
+}
+
+/// The clipboard's first line with text, calculated on its own as a line of a sheet would
+/// be (`$1,234.56`, `Total: 42 km`). It cannot see the sheet's variables, and its own
+/// `clipboard` reads nothing, so a copied line never refers to itself.
+priv fn clipboard_value(v: Vocab, scope: Scope) -> Option<Value> {
+    let text = scope.clipboard
+    let i: u64 = 0
+    while i < text.len() && (text.byte(i) == '\n' || text.byte(i) == '\r' || text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+    let j = i
+    while j < text.len() && j - i < 256 && text.byte(j) != '\n' && text.byte(j) != '\r' { j += 1 }
+    // Stop on a character boundary when the line was cut short.
+    while j > i && j < text.len() && text.byte(j) >= 0x80 && text.byte(j) < 0xC0 { j -= 1 }
+    if j == i { return .None }
+    let line: str = ""
+    line.push(text[i..j])
+    let sub = Scope { vars: Map.new(), now: scope.now, today: scope.today, utc_offset: scope.utc_offset, zone_offsets: scope.zone_offsets.clone() }
+    calculate_line(v, mut sub, line).value
 }
 
 /// Zone `z`'s current offset east of UTC, in seconds.

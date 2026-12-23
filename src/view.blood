@@ -8,9 +8,11 @@ pub const TOP: f32 = 34.0
 pub const GAP: f32 = 16.0
 /// Rows after the first of a wrapped line start this many columns in.
 pub const INDENT: u64 = 2
+/// Space between the line numbers and the text.
+pub const GUTTER_GAP: f32 = 14.0
 /// Text starts this far inside each line's clipped area, so a pill's background can reach
 /// left of a reference that starts the line.
-priv const INSET: f32 = 4.0
+pub const INSET: f32 = 4.0
 priv const FONT_PT: f32 = 15.0
 
 /// The colors of the sheet. Token colors follow how the calculator read each word.
@@ -42,6 +44,10 @@ priv struct Styles {
     ghost: ui.StyleId
     selection: ui.StyleId
     line: ui.StyleId
+    number: ui.StyleId
+    number_caret: ui.StyleId
+    row: ui.StyleId
+    row_hot: ui.StyleId
     held: ui.StyleId
     note: ui.StyleId
     note_hidden: ui.StyleId
@@ -65,6 +71,12 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
         ghost: v.style(ui.Style { font, color: .Some(rgb(0x5C6370)), fade_enter: true, fade_exit: true })
         selection: v.style(ui.Style { bg: .Some(ui.Color.srgb(94u8, 129u8, 172u8, 0.45)), radius: 3.0 })
         line: v.style(ui.Style { clip_children: true })
+        // Line numbers stay dim; the caret's line is a little brighter.
+        number: v.style(ui.Style { font, color: .Some(rgb(0x3A3F48)), animate: true })
+        number_caret: v.style(ui.Style { font, color: .Some(rgb(0x6B7280)), animate: true })
+        // A hovered reference's line glows faintly, fading in and out.
+        row: v.style(ui.Style { bg: .Some(ui.Color.srgb(126u8, 224u8, 160u8, 0.0)), radius: 6.0, animate: true })
+        row_hot: v.style(ui.Style { bg: .Some(ui.Color.srgb(126u8, 224u8, 160u8, 0.05)), radius: 6.0, animate: true })
         // A pressed answer lifts into a pill, ready to drag onto another line.
         held: v.style(ui.Style { font, color: .Some(rgb(0x1B1D22)) })
         held_bg: v.style(ui.Style { bg: .Some(rgb(0x7EE0A0)), radius: 5.0 })
@@ -106,29 +118,33 @@ pub fn draw(_w: ui.app.Main, a: App, mut v: ui.View<Msg>) {
 priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, answer_w: f32, line: u64, start: u64, end: u64, rows: Vec<u64>) {
     let id = a.buf.line_ids[line]
     let h = rows.len().to_f32() * LINE_H
-    v.row("l$id", ui.Box { w: .Fill, h: .Fixed { pt: h }, gap: GAP }) { mut v =>
-        v.stack("x", ui.Box { w: .Fill, h: .Fill, style: st.line }) { mut v =>
-            draw_selection(a, mut v, st, cw, start, end, rows)
-            draw_tokens(a, mut v, st, cw, line, start, end, rows)
-            draw_suggestion(a, mut v, st, cw, start, end, rows)
-            draw_caret(a, mut v, st, cw, start, end, rows)
-            draw_drop(a, mut v, st, cw, line, start, end, rows)
-        }
-        v.col("a", ui.Box { w: .Fixed { pt: answer_w }, h: .Fill }) { mut v =>
-            v.row("a0", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center, justify: .End }) { mut v =>
-                if a.copied == id && (a.snap is .Off) {
-                    v.text("cp$id", "Copied", st.answer_quiet)
-                } else if a.results.get_view(line) is .Some(r) && !r.answer.is_empty() {
-                    if a.dragging == line && (a.snap is .Off) {
-                        // A pressed answer lifts into a pill, ready to drag onto another line.
-                        v.row("h$id", ui.Box { w: .Hug, h: .Fixed { pt: LINE_H - 6.0 }, align: .Center, style: st.held_bg, pad: ui.Insets { left: 6.0, right: 6.0 } }) { mut v =>
-                            v.text("v$id", r.answer, st.held)
+    let hot = a.hover_line == line && (a.snap is .Off)
+    v.row("l$id", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: if hot { st.row_hot } else { st.row } }) { mut v =>
+        draw_number(a, mut v, st, line)
+        v.row("t", ui.Box { w: .Fill, h: .Fill, gap: GAP }) { mut v =>
+            v.stack("x", ui.Box { w: .Fill, h: .Fill, style: st.line }) { mut v =>
+                draw_selection(a, mut v, st, cw, start, end, rows)
+                draw_tokens(a, mut v, st, cw, line, start, end, rows)
+                draw_suggestion(a, mut v, st, cw, start, end, rows)
+                draw_caret(a, mut v, st, cw, start, end, rows)
+                draw_drop(a, mut v, st, cw, line, start, end, rows)
+            }
+            v.col("a", ui.Box { w: .Fixed { pt: answer_w }, h: .Fill }) { mut v =>
+                v.row("a0", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center, justify: .End }) { mut v =>
+                    if a.copied == id && (a.snap is .Off) {
+                        v.text("cp$id", "Copied", st.answer_quiet)
+                    } else if a.results.get_view(line) is .Some(r) && !r.answer.is_empty() {
+                        if a.dragging == line && (a.snap is .Off) {
+                            // A pressed answer lifts into a pill, ready to drag onto another line.
+                            v.row("h$id", ui.Box { w: .Hug, h: .Fixed { pt: LINE_H - 6.0 }, align: .Center, style: st.held_bg, pad: ui.Insets { left: 6.0, right: 6.0 } }) { mut v =>
+                                v.text("v$id", r.answer, st.held)
+                            }
+                        } else {
+                            v.text("v$id", r.answer, if r.assigned { st.answer_quiet } else { st.answer })
                         }
-                    } else {
-                        v.text("v$id", r.answer, if r.assigned { st.answer_quiet } else { st.answer })
+                    } else if a.results.get_view(line) is .Some(r) && !r.note.is_empty() {
+                        v.text("n$id", r.note, if a.snap is .Off { st.note } else { st.note_hidden })
                     }
-                } else if a.results.get_view(line) is .Some(r) && !r.note.is_empty() {
-                    v.text("n$id", r.note, if a.snap is .Off { st.note } else { st.note_hidden })
                 }
             }
         }
@@ -136,6 +152,28 @@ priv fn draw_line(a: App, mut v: ui.View<Msg>, st: Styles, cw: f32, answer_w: f3
 }
 
 /// The divider between text and answers. Dragging it resizes the answer column.
+priv fn last_filled(a: App) -> u64 {
+    let last: u64 = 0
+    for i in 0..a.results.len() { if !(a.results[i].kind is .Blank) { last = i } }
+    last
+}
+
+/// The line's number, right-aligned in the gutter beside its first row.
+priv fn draw_number(a: App, mut v: ui.View<Msg>, st: Styles, line: u64) {
+    // A picture stops at the last line with text, so the empty lines below get no number.
+    if !(a.snap is .Off) && line > last_filled(a) { return }
+    let caret = a.focused && (a.snap is .Off) && napkin.edit.line_of(a.buf.text, a.buf.caret) == line
+    let label: str = ""
+    std.text.push_u64(mut label, line + 1)
+    // Text starts INSET into its area, so the number keeps GUTTER_GAP from the text with
+    // INSET less padding.
+    v.col("n", ui.Box { w: .Fixed { pt: a.gutter() }, h: .Fill }) { mut v =>
+        v.row("n0", ui.Box { w: .Fill, h: .Fixed { pt: LINE_H }, align: .Center, justify: .End, pad: ui.Insets { right: GUTTER_GAP - INSET } }) { mut v =>
+            v.text("k", label, if caret { st.number_caret } else { st.number })
+        }
+    }
+}
+
 priv fn draw_divider(a: App, mut v: ui.View<Msg>, st: Styles) {
     let hot = a.resizing || a.over_divider
     v.row("divider", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: TOP, bottom: PAD } }) { mut v =>

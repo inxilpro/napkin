@@ -8,6 +8,10 @@ pub struct App {
     pub calc_rev: u64 = 0xFFFF_FFFF_FFFF_FFFF
     /// Some answer reads `now`, so the sheet recalculates as time passes.
     pub live: bool = false
+    /// Some line reads `clipboard`, so the app watches for copies; `clip_count` is the
+    /// pasteboard's change count when it was last read.
+    pub watch_clip: bool = false
+    pub clip_count: i64 = -1
     /// First line shown; the view draws only the lines that fit.
     pub top: u64 = 0
     /// Rows that fit in the window, from the last window size. A wrapped line takes several.
@@ -18,6 +22,9 @@ pub struct App {
     /// The divider is being dragged, or the pointer is over it.
     pub resizing: bool = false
     pub over_divider: bool = false
+    /// The line a hovered reference (`line 3`) points at, which the view highlights, or
+    /// `NONE`.
+    pub hover_line: u64 = NONE
     /// The width of one character, from the last frame drawn (input events carry it).
     pub cw: f32 = 9.0
     /// Wheel movement not yet turned into whole lines.
@@ -70,6 +77,8 @@ pub enum Msg {
     Blink
     /// Time passed: recalculate answers that read `now`.
     Tick
+    /// Look for a new copy, for lines that read `clipboard`.
+    ClipCheck
     Save
 }
 
@@ -121,9 +130,17 @@ pub fn App.recalculate(mut a: App) needs { std.sys.Clock, Native } {
         let off = if z.iana.is_empty() { std.i64.MIN } else { Native.zone_offset(std.bytes.of_str(z.iana)) }
         offsets.push(if off == std.i64.MIN { std.f64.NAN } else { off.to_f64() })
     }
-    let here = napkin.calc.Here { now: local_now(), utc_offset: utc_offset(), zone_offsets: offsets }
+    // Only a sheet that mentions the clipboard reads it, so typing never copies large
+    // clipboards around.
+    let lower = napkin.calc.ascii_lower(a.buf.text)
+    a.watch_clip = lower.contains("clipboard") || lower.contains("pasteboard")
+    let clipboard = if a.watch_clip { paste() } else { "" }
+    a.clip_count = Native.clipboard_change_count()
+    let here = napkin.calc.Here { now: local_now(), utc_offset: utc_offset(), zone_offsets: offsets, clipboard }
     a.results = napkin.calc.calculate_here(a.vocab, a.buf.text, here)
     a.calc_rev = a.buf.rev
+    // References may have been renumbered; the next pointer move finds the new one.
+    a.hover_line = NONE
     a.live = false
     for r in a.results { if r.live { a.live = true } }
 }
@@ -149,9 +166,28 @@ priv const MIN_TEXT_W: f32 = 160.0
 
 /// The answer column's width, fitted to the window.
 pub fn App.answer_width(a: App) -> f32 {
-    let most = a.win_w - 2.0 * PAD - GAP - MIN_TEXT_W
+    let most = a.win_w - 2.0 * PAD - GAP - a.gutter() - MIN_TEXT_W
     std.f32.max(MIN_ANSWER_W, std.f32.min(a.answer_w, most))
 }
+
+/// The width of the line number gutter: room for the numbers (at least two digits) and
+/// a gap before the text.
+pub fn App.gutter(a: App) -> f32 {
+    let digits: u64 = 1
+    let n = a.buf.line_count()
+    loop (k: u64 = n) {
+        if k < 10 { break }
+        digits += 1
+        continue(k / 10)
+    }
+    std.num.max(digits, 2).to_f32() * a.cw + GUTTER_GAP
+}
+
+/// Where column 0 of the text is, in window points.
+pub fn App.text_left(a: App) -> f32 { PAD + a.gutter() }
+
+/// Where the answer column starts, in window points.
+priv fn App.answer_left(a: App) -> f32 { a.win_w - PAD - a.answer_width() }
 
 /// Where the divider between text and answers is drawn, in the middle of the gap.
 pub fn App.divider_x(a: App) -> f32 { a.win_w - PAD - a.answer_width() - GAP / 2.0 }
@@ -160,7 +196,7 @@ priv fn App.near_divider(a: App, x: f32, y: f32) -> bool { (x - a.divider_x()).a
 
 /// Columns of text a row holds with characters `cw` points wide.
 pub fn App.text_cols(a: App, cw: f32) -> u64 {
-    let w = a.win_w - 2.0 * PAD - GAP - a.answer_width()
+    let w = a.win_w - 2.0 * PAD - GAP - a.gutter() - a.answer_width()
     std.num.max(INDENT + 8, (std.f32.max(w, 0.0) / cw).to_u64())
 }
 
@@ -170,10 +206,40 @@ pub fn App.rows(a: App, line: u64) -> Vec<u64> {
     napkin.edit.wrap(a.buf.text, s, napkin.edit.line_end(a.buf.text, s), a.text_cols(a.cw), INDENT)
 }
 
-/// The text offset under a point in the window.
-priv fn App.hit(a: App, x: f32, y: f32) -> u64 {
+/// The text offset under a point in the window, between characters (for the caret).
+priv fn App.hit(a: App, x: f32, y: f32) -> u64 { a.hit_col(x, y, 0.5) }
+
+/// The line that the reference (`line 3`) under a point refers to, or `NONE`.
+priv fn App.ref_at(a: App, x: f32, y: f32) -> u64 {
+    if x < a.text_left() || x >= a.answer_left() - GAP { return NONE }
+    // The character under the pointer, not the gap nearest it.
+    let at = a.hit_col(x, y, 0.0)
+    let t = a.buf.text
+    let start = napkin.edit.line_start(t, at)
+    let line = napkin.edit.line_of(t, at)
+    let .Some(r) = a.results.get_view(line) else { return NONE }
+    for i in 0..r.tokens.len() {
+        let k = r.tokens[i]
+        if !(k.kind is .Reference) || at < start + k.start || at >= start + k.end { continue }
+        // `line` and its number are two tokens; the number is the digit one.
+        let num = if t.byte(start + k.start) >= '0' && t.byte(start + k.start) <= '9' { k }
+            else if i + 1 < r.tokens.len() { r.tokens[i + 1] } else { return NONE }
+        let n: u64 = 0
+        for j in start + num.start..start + num.end {
+            let c = t.byte(j)
+            if c < '0' || c > '9' || n > 1_000_000 { return NONE }
+            n = n * 10 + (c - '0').to_u64()
+        }
+        return if n >= 1 && n <= a.buf.line_count() { n - 1 } else { NONE }
+    }
+    NONE
+}
+
+/// The text offset at a point; `bias` 0.5 rounds to the nearest gap between characters,
+/// 0 picks the character under the point.
+priv fn App.hit_col(a: App, x: f32, y: f32, bias: f32) -> u64 {
     let left = (std.f32.max(y - TOP, 0.0) / LINE_H).to_u64()
-    let col = (std.f32.max(x - PAD, 0.0) / a.cw + 0.5).to_u64()
+    let col = (std.f32.max(x - a.text_left(), 0.0) / a.cw + bias).to_u64()
     let n = a.buf.line_count()
     loop (line: u64 = a.top, left: u64 = left) {
         let rows = a.rows(line)
@@ -246,6 +312,8 @@ pub fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if a.focused { sh.every("blink", std.time.millis(530), .Blink) }
     // Answers show minutes, so a quarter-minute refresh keeps `now` current.
     if a.live { sh.every("tick", std.time.seconds(15), .Tick) }
+    // Copies in other apps send no event, so check twice a second while a line needs it.
+    if a.watch_clip { sh.every("clip", std.time.millis(500), .ClipCheck) }
 }
 
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native, std.sys.Fs, std.sys.Clock } {
@@ -278,6 +346,12 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
             return
         }
         .Save => { a.save(); return }
+        .ClipCheck => {
+            if Native.clipboard_change_count() == a.clip_count { return }
+            a.calc_rev = a.buf.rev + 1
+            a.recalculate()
+            return
+        }
         .Wheel { dy } => {
             a.wheel += dy
             let lines = (a.wheel / LINE_H).to_i64()
@@ -300,7 +374,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
             let at = a.hit(x, y)
             let line = napkin.edit.line_of(a.buf.text, at)
             // A press on an answer picks it up: release to copy, or drag it onto a line.
-            let on_answer = x >= a.win_w - PAD - a.answer_width() && clicks == 1 && !extend
+            let on_answer = x >= a.answer_left() && clicks == 1 && !extend
             if on_answer && a.results.get_view(line) is .Some(r) && !r.answer.is_empty() {
                 a.dragging = line
                 a.drop_at = NONE
@@ -336,7 +410,7 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
         .Drag { x, y, cw } => {
             a.cw = cw
             if a.resizing {
-                let most = a.win_w - 2.0 * PAD - GAP - MIN_TEXT_W
+                let most = a.win_w - 2.0 * PAD - GAP - a.gutter() - MIN_TEXT_W
                 a.answer_w = std.f32.max(MIN_ANSWER_W, std.f32.min(a.win_w - PAD - x - GAP / 2.0, most))
                 if a.top > a.max_top() { a.top = a.max_top() }
                 return
@@ -348,10 +422,13 @@ pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native,
             }
             if a.dragging != NONE {
                 // Back over the answers, a release copies instead of dropping.
-                a.drop_at = if x >= a.win_w - PAD - a.answer_width() { NONE } else { a.hit(x, y) }
+                a.drop_at = if x >= a.answer_left() { NONE } else { a.hit(x, y) }
                 return
             }
-            if !a.pressing { return }
+            if !a.pressing {
+                a.hover_line = a.ref_at(x, y)
+                return
+            }
             a.buf.move_to(a.hit(x, y), true)
         }
         .Text { text } => {

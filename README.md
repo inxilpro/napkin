@@ -56,12 +56,18 @@ flights + hotel + food           $2,222.80
 - Programmer numbers: `0xFF`, `0b1010`, `0o17`, `in hex`, `in binary`, `in octal`, and `&`,
   `|`, `xor`, `<<`, `>>` on whole numbers.
 - `line 3` is line 3's answer.
+- `clipboard` is the answer of whatever text you've copied (its first line), so a sheet can
+  show a calculation on anything you copy in another app. Lines that use it update within
+  half a second of each copy.
 - Lines Napkin could read more than one way have no answer rather than a wrong one:
   `Dec 25 + 3`, `next week`, `1,5`, `1 < 2`, and mixed currencies. A line that looks like a
   calculation but has no answer says why in dim text (`can't add km and kg`).
 
 Typing the first three letters of a variable defined above shows the rest of its name;
 Tab or Right accepts it.
+
+Line numbers run down the left gutter. Hovering over a reference (`line 3`) gently
+highlights the line it points at.
 
 Long lines wrap at word boundaries, and their continuation rows are indented slightly. Drag
 the divider between the text and the answers to resize the answer column; Napkin remembers the

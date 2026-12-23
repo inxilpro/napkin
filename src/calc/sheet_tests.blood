@@ -387,3 +387,20 @@ test "unix timestamps only when asked for" {
     assert zoned("today as unix") == "1798002000"
     assert zoned("now as unix") == "1798059900"
 }
+
+priv fn clip(copied: str, text: str) -> str {
+    let rs = calculate_here(Vocab.standard(), text, Here { now: 20810.0 * 86400.0 + 57900.0, clipboard: copied.clone() })
+    let out: str = rs[rs.len() - 1].answer.clone()
+    if out.is_empty() { out.push(rs[rs.len() - 1].note) }
+    out
+}
+
+test "clipboard reads the copied text's answer" {
+    assert clip("$1,234.56", "clipboard * 2") == "$2,469.12"
+    assert clip("\n  Total: 42 km\nsecond line 9", "clipboard in m") == "42,000 m"
+    assert clip("12 + 30", "x = 8\nclipboard + x") == "50"
+    // The copied line cannot see the sheet's variables, nor read the clipboard again.
+    assert clip("x", "x = 8\nclipboard") == "no number on the clipboard"
+    assert clip("clipboard + 1", "clipboard") == "no number on the clipboard"
+    assert clip("", "clipboard + 1") == "no number on the clipboard"
+}

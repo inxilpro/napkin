@@ -62,6 +62,8 @@ pub enum Meaning {
     Unix
     /// `date` in `1735000000 as date`.
     DateWord
+    /// The answer of the text on the clipboard (its first line with text).
+    Clipboard
     /// `time in` before a zone: `time in Tokyo` is now there.
     TimeIn
     /// `line 3`: the answer on line 3 (counting from 1), which must be above.
@@ -159,6 +161,7 @@ pub fn Vocab.standard() -> Vocab {
     v.words("unix, unix time, unix timestamp, epoch", .Unix)
     v.words("date, datetime", .DateWord)
     v.words("time in, the time in", .TimeIn)
+    v.words("clipboard, the clipboard, pasteboard", .Clipboard)
 
     // Time zones. Abbreviations are fixed; `IST` is India and `CST` the US.
     v.fixed_zone("UTC", "utc, gmt", 0.0)

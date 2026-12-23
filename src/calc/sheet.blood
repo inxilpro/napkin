@@ -33,6 +33,8 @@ pub struct Here {
     /// The current UTC offset of each zone in `Vocab.zones` that has an `iana` name (others
     /// are ignored); not a number when unknown.
     pub zone_offsets: Vec<f64> = []
+    /// The text on the clipboard, for `clipboard`.
+    pub clipboard: str = ""
 }
 
 pub fn calculate_here(v: Vocab, text: str, here: Here) -> Vec<LineResult> {
@@ -41,6 +43,7 @@ pub fn calculate_here(v: Vocab, text: str, here: Here) -> Vec<LineResult> {
     let now = here.now
     scope.utc_offset = here.utc_offset
     scope.zone_offsets = here.zone_offsets.clone()
+    scope.clipboard = here.clipboard.clone()
     if now >= 0.0 {
         scope.now = std.f64.rem_euclid(now, 86400.0)
         scope.today = std.f64.floor(now / 86400.0)

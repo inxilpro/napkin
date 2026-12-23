@@ -43,6 +43,11 @@ static NSData *pasteboard_utf8(void) {
     return s ? [s dataUsingEncoding:NSUTF8StringEncoding] : nil;
 }
 
+/// Bumps whenever anything is copied, in any app; cheap enough to poll.
+int64_t napkin_clipboard_change_count(void) {
+    @autoreleasepool { return (int64_t)NSPasteboard.generalPasteboard.changeCount; }
+}
+
 /// Bytes of UTF-8 text on the pasteboard (0 when it holds no text).
 uint64_t napkin_clipboard_len(void) {
     @autoreleasepool { return pasteboard_utf8().length; }

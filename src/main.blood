@@ -5,6 +5,8 @@ pub extern service Native {
     /// Starts Sparkle; 0 when the app runs outside a bundle that embeds it.
     priv fn start_updater() -> i32 = "napkin_updater_start"
     priv fn clipboard_len() -> u64 = "napkin_clipboard_len"
+    /// Changes whenever anything is copied, in any app.
+    priv fn clipboard_change_count() -> i64 = "napkin_clipboard_change_count"
     priv fn clipboard_read(mut out: [u8]) -> u64 = "napkin_clipboard_read"
     priv fn clipboard_write(text: [u8]) -> i32 = "napkin_clipboard_write"
     /// Seconds the IANA zone `name` is east of UTC now, or i64's minimum when unknown.
