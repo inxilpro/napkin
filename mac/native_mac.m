@@ -8,6 +8,7 @@
 
 #import <AppKit/AppKit.h>
 #import <objc/message.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -181,6 +182,44 @@ int32_t napkin_copy_snapshot(const uint8_t *path, size_t len, float y, float h, 
         return [pb setData:png forType:NSPasteboardTypePNG] ? 1 : 0;
     }
 }
+
+// ---- Inflation data --------------------------------------------------------------------
+
+/// Writes the path of resource `name` in the app bundle into `out`, returning its length,
+/// or 0 when the bundle has none (a build run outside its bundle).
+uint64_t napkin_resource_path(const uint8_t *name, size_t name_len, uint8_t *out, size_t len) {
+    @autoreleasepool {
+        NSString *n = [[NSString alloc] initWithBytes:name length:name_len encoding:NSUTF8StringEncoding];
+        NSString *path = n ? [NSBundle.mainBundle pathForResource:n ofType:nil] : nil;
+        NSData *d = [path dataUsingEncoding:NSUTF8StringEncoding];
+        if (d == nil || d.length > len) return 0;
+        memcpy(out, d.bytes, d.length);
+        return d.length;
+    }
+}
+
+static _Atomic int32_t g_http_pending = 0;
+
+/// Starts fetching `url` in the background; a successful response (HTTP 200) is written to
+/// `path`. `napkin_http_pending` counts fetches that have not finished.
+int32_t napkin_http_get(const uint8_t *url, size_t url_len, const uint8_t *path, size_t path_len) {
+    @autoreleasepool {
+        NSString *u = [[NSString alloc] initWithBytes:url length:url_len encoding:NSUTF8StringEncoding];
+        NSString *p = [[NSString alloc] initWithBytes:path length:path_len encoding:NSUTF8StringEncoding];
+        NSURL *link = u ? [NSURL URLWithString:u] : nil;
+        if (link == nil || p == nil) return 0;
+        g_http_pending++;
+        NSURLRequest *req = [NSURLRequest requestWithURL:link cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:30];
+        [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *res, NSError *err) {
+            NSInteger status = [res isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)res).statusCode : 0;
+            if (err == nil && status == 200 && data.length > 0) [data writeToFile:p atomically:YES];
+            g_http_pending--;
+        }] resume];
+        return 1;
+    }
+}
+
+int32_t napkin_http_pending(void) { return g_http_pending; }
 
 // ---- Menus -------------------------------------------------------------------------------
 

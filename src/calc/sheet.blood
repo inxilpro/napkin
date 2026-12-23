@@ -50,6 +50,8 @@ pub struct Here {
     pub zone_offsets: Vec<f64> = []
     /// The text on the clipboard, for `clipboard`.
     pub clipboard: str = ""
+    /// US CPI by month, for `$100 in 1990`.
+    pub cpi: Cpi = Cpi {}
 }
 
 pub fn calculate_here(v: Vocab, text: str, here: Here) -> Vec<LineResult> {
@@ -59,6 +61,7 @@ pub fn calculate_here(v: Vocab, text: str, here: Here) -> Vec<LineResult> {
     scope.utc_offset = here.utc_offset
     scope.zone_offsets = here.zone_offsets.clone()
     scope.clipboard = here.clipboard.clone()
+    scope.cpi = here.cpi.clone()
     if now >= 0.0 {
         scope.now = std.f64.rem_euclid(now, 86400.0)
         scope.today = std.f64.floor(now / 86400.0)

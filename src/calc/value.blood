@@ -18,13 +18,20 @@ pub struct Value {
     /// A time or date shown in this zone (`3pm in Tokyo`), by its index in `Vocab.zones`;
     /// `NO_ZONE` is local.
     pub zone: u32 = NO_ZONE
+    /// Dollars adjusted for inflation (`$100 in 1990`): how many of the latest month's
+    /// dollars one of these is worth. 0 for any other amount, which counts as today's.
+    pub inflate: f64 = 0.0
 }
 
 pub const NO_ZONE: u32 = 0xFFFF_FFFF
 
 pub fn Value.num(n: f64) -> Value { Value { n } }
 
-pub fn Value.with_n(x: Value, n: f64) -> Value { Value { n, unit: x.unit, pct: x.pct, span: x.span, per: x.per, timed: x.timed, zone: x.zone } }
+pub fn Value.with_n(x: Value, n: f64) -> Value { Value { n, unit: x.unit, pct: x.pct, span: x.span, per: x.per, timed: x.timed, zone: x.zone, inflate: x.inflate } }
+
+/// How many of the latest month's dollars one unit of `x` is worth: its inflation factor,
+/// or 1 for an amount that was never adjusted.
+priv fn Value.worth(x: Value) -> f64 { if x.inflate > 0.0 { x.inflate } else { 1.0 } }
 
 /// A plain number: no unit, rate or percentage.
 pub fn Value.plain(x: Value) -> bool { x.unit == NO_UNIT && x.per == NO_UNIT && !x.pct }
@@ -71,6 +78,10 @@ pub fn Vocab.add(v: Vocab, a: Value, b: Value, sign: f64) -> Option<Value> {
     if v.dim(a.unit) is .Date || v.dim(b.unit) is .Date { return v.add_date(a, b, sign) }
     if v.dim(a.unit) is .Clock || v.dim(b.unit) is .Clock { return v.add_clock(a, b, sign) }
     if b.pct && !a.pct { return .Some(a.with_n(a.n * (1.0 + sign * b.n))) }
+    // Dollars of two times add in the left side's dollars: `$100 in 1990 + $20` is today's.
+    if (a.inflate > 0.0 || b.inflate > 0.0) && a.unit == b.unit && !a.pct {
+        return .Some(a.with_n(a.n + sign * b.n * b.worth() / a.worth()))
+    }
     if a.pct {
         if b.unit != NO_UNIT { return .None }
         return .Some(Value { n: a.n + sign * b.n, pct: true })
@@ -153,8 +164,9 @@ pub fn Vocab.mul(v: Vocab, a: Value, b: Value) -> Option<Value> {
         return .None
     }
     let unit = if a.unit != NO_UNIT { a.unit } else { b.unit }
+    let inflate = if a.unit != NO_UNIT { a.inflate } else { b.inflate }
     let _ = v
-    .Some(Value { n: a.n * b.n, unit, span: a.span || b.span })
+    .Some(Value { n: a.n * b.n, unit, span: a.span || b.span, inflate })
 }
 
 /// Dividing two values of one dimension gives a plain ratio (`1 km / 100 m` is 10), and
@@ -168,11 +180,11 @@ pub fn Vocab.div(v: Vocab, a: Value, b: Value) -> Option<Value> {
     }
     if b.unit != NO_UNIT {
         if a.unit == NO_UNIT || a.pct || b.pct { return .None }
-        if v.convert(b, a.unit) is .Some(same) { return .Some(Value.num(a.n / same.n)) }
+        if v.convert(b, a.unit) is .Some(same) { return .Some(Value.num(a.n * a.worth() / (same.n * b.worth()))) }
         if v.dim(a.unit) == v.dim(b.unit) { return .None }
         return .Some(Value { n: a.n / b.n, unit: a.unit, per: b.unit })
     }
-    .Some(Value { n: a.n / b.n, unit: a.unit, pct: a.pct && !b.pct, span: a.span })
+    .Some(Value { n: a.n / b.n, unit: a.unit, pct: a.pct && !b.pct, span: a.span, inflate: a.inflate })
 }
 
 /// Two lengths make an area: in the left side's square unit when there is one (`ft²`),

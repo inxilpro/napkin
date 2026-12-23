@@ -59,6 +59,14 @@ flights + hotel + food           $2,222.80
   `unix 1735000000` (milliseconds work too), and `today as unix` or `now as unix`.
 - Programmer numbers: `0xFF`, `0b1010`, `0o17`, `in hex`, `in binary`, `in octal`, and `&`,
   `|`, `xor`, `<<`, `>>` on whole numbers.
+- Inflation in US dollars, from the BLS consumer price index since 1913: `$100 in 1990` is
+  what $100 then is worth now, `$100 in March 2025` works by month, and another `in`
+  (`$100 in 1990 in 2000 dollars`) says the amount in that year's dollars. The data ships with
+  the app, and Napkin fetches newer months in the background once they're published.
+- Lists: `attendees = [200, 250, 300]`, `[1...5]` or `[$10 to $50 by $20]`. Every line that
+  reads a list, directly or through other lines, shows one answer per value in rows numbered
+  `3a`, `3b`, ..., and two lists give every combination. `line 3b` is one of those answers,
+  and `food where attendees = 250` picks one value. Click `▾` beside a line to fold its rows.
 - `line 3` is line 3's answer.
 - `clipboard` is the answer of whatever text you've copied (its first line), so a sheet can
   show a calculation on anything you copy in another app. Lines that use it update within
@@ -84,7 +92,8 @@ that answer down (`line 3 + `); `-` stays a minus sign.
 
 The sheet saves itself to `~/Library/Application Support/Napkin/Sheet.txt`. Press
 Cmd-Shift-C to copy a picture of the lines on screen, down to the last one with text, as a
-rounded card with a soft shadow, ready to paste into a chat or document.
+rounded card with a soft shadow, ready to paste into a chat or document. Edit > Copy as
+Markdown (Opt-Cmd-C) copies the sheet as text, with line numbers and answers lined up.
 
 ## Build and run
 

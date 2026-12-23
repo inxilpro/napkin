@@ -66,6 +66,13 @@ pub struct App {
     pub copied_branch: u64 = NONE
     pub saved_rev: u64 = 0
     pub path: str = ""
+    /// US CPI by month, for `$100 in 1990`: shipped in the app, and refreshed into a cache
+    /// beside the sheet once a newer month should have been published.
+    pub cpi: napkin.calc.Cpi = napkin.calc.Cpi {}
+    /// When the BLS was last asked for newer months, in seconds since 1970.
+    pub cpi_checked: f64 = 0.0
+    /// A fetch of newer months is running.
+    pub cpi_fetching: bool = false
 }
 
 /// Where a Cmd-Shift-C picture is: asked for, then drawn without the caret, then copied.
@@ -95,6 +102,8 @@ pub enum Msg {
     Tick
     /// Look for a new copy, for lines that read `clipboard`.
     ClipCheck
+    /// See whether newer inflation data is due, or whether a fetch of it finished.
+    CpiCheck
     Save
 }
 
@@ -129,8 +138,91 @@ pub fn App.load() -> App needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native 
     let width = std.sys.Fs.read_text(layout_path(app.path)) ?? ""
     let w = std.num.parse_u64(width.trim()) ?? 0
     if w > 0 { app.answer_w = w.to_f32() }
+    app.load_cpi()
     app.recalculate()
+    app.refresh_cpi()
     app
+}
+
+// ---- Inflation data ---------------------------------------------------------------------
+
+priv fn cpi_cache_path(sheet: str) -> str {
+    let dir = std.path.parent(sheet) ?? "."
+    "$dir/CPI.txt"
+}
+
+/// Reads the CPI shipped in the app and the cache beside the sheet, keeping whichever
+/// reaches the later month.
+priv fn App.load_cpi(mut a: App) needs { std.sys.Fs, Native } {
+    let out: Vec<u8> = []
+    for _ in 0..4096 { out.push(0) }
+    let n = Native.resource_path(std.bytes.of_str("CPI.txt"), mut out)
+    out.truncate(n)
+    let bundled_path = std.text.from_utf8(out) ?? ""
+    let bundled = napkin.calc.Cpi.parse(if bundled_path.is_empty() { "" } else { std.sys.Fs.read_text(bundled_path) ?? "" })
+    let cached_text = std.sys.Fs.read_text(cpi_cache_path(a.path)) ?? ""
+    let cached = napkin.calc.Cpi.parse(cached_text)
+    for line in cached_text.split("\n") {
+        if line.starts_with("# checked ") { a.cpi_checked = std.num.parse_f64(line[10..].trim()) ?? 0.0 }
+    }
+    let b = bundled.latest_index()
+    let c = cached.latest_index()
+    let use_cache = c != napkin.calc.NONE_BRANCH && (b == napkin.calc.NONE_BRANCH || c > b)
+    a.cpi = if use_cache { cached } else { bundled }
+}
+
+/// Asks the BLS for months since the latest one known, when a newer month should have
+/// been published (the BLS publishes each month around the middle of the next) and the
+/// last ask was more than a day ago. Without any data (a build run outside its bundle),
+/// asks for the last ten years.
+priv fn App.refresh_cpi(mut a: App) needs { std.sys.Fs, std.sys.Clock, Native } {
+    if a.cpi_fetching || a.path.is_empty() { return }
+    let now = local_now()
+    if now < 0.0 { return }
+    let wall = (std.time.wall_ns() / 1_000_000_000).to_f64()
+    if wall - a.cpi_checked < 86400.0 { return }
+    let (y, m, d) = napkin.calc.civil_from_days(std.f64.floor(now / 86400.0))
+    // The month whose CPI should be out by now.
+    let back = if d >= 15.0 { 1.0 } else { 2.0 }
+    let due = y * 12.0 + m - 1.0 - back
+    let (ly, lm) = a.cpi.latest_month()
+    if ly > 0.0 && ly * 12.0 + lm - 1.0 >= due { return }
+    let start = if ly > 0.0 { std.f64.max(ly, y - 9.0) } else { y - 9.0 }
+    let url = "https://api.bls.gov/publicAPI/v2/timeseries/data/CUUR0000SA0?startyear=${start.to_u64()}&endyear=${y.to_u64()}"
+    a.cpi_checked = wall
+    a.save_cpi()
+    if Native.http_get(std.bytes.of_str(url), std.bytes.of_str(cpi_fetch_path(a.path))) == 1 { a.cpi_fetching = true }
+}
+
+priv fn cpi_fetch_path(sheet: str) -> str {
+    let dir = std.path.parent(sheet) ?? "."
+    "$dir/CPI-fetch.json"
+}
+
+/// Writes the CPI table and when the BLS was last asked to the cache beside the sheet.
+priv fn App.save_cpi(a: App) needs { std.sys.Fs } {
+    let dir = std.path.parent(a.path) ?? ""
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let text = a.cpi.to_text()
+    text.push("# checked ${a.cpi_checked.to_u64()}\n")
+    let _ = try std.sys.write_text(cpi_cache_path(a.path), text)
+}
+
+/// Merges a finished fetch into the table, and recalculates when it brought new months.
+priv fn App.finish_cpi(mut a: App) needs { std.sys.Fs, std.sys.Clock, Native } {
+    if Native.http_pending() > 0 { return }
+    a.cpi_fetching = false
+    let path = cpi_fetch_path(a.path)
+    let json = std.sys.Fs.read_text(path) ?? ""
+    if json.is_empty() { return }
+    let before = a.cpi.latest_index()
+    let _ = a.cpi.merge_bls(json)
+    let _ = try std.sys.write_text(path, "")
+    a.save_cpi()
+    if a.cpi.latest_index() != before {
+        a.calc_rev = a.buf.rev + 1
+        a.recalculate()
+    }
 }
 
 /// `~/Library/Application Support/Napkin/Sheet.txt`.
@@ -152,7 +244,7 @@ pub fn App.recalculate(mut a: App) needs { std.sys.Clock, Native } {
     a.watch_clip = lower.contains("clipboard") || lower.contains("pasteboard")
     let clipboard = if a.watch_clip { paste() } else { "" }
     a.clip_count = Native.clipboard_change_count()
-    let here = napkin.calc.Here { now: local_now(), utc_offset: utc_offset(), zone_offsets: offsets, clipboard }
+    let here = napkin.calc.Here { now: local_now(), utc_offset: utc_offset(), zone_offsets: offsets, clipboard, cpi: a.cpi.clone() }
     a.results = napkin.calc.calculate_here(a.vocab, a.buf.text, here)
     a.calc_rev = a.buf.rev
     a.live = false
@@ -389,6 +481,9 @@ pub fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     if a.live { sh.every("tick", std.time.seconds(15), .Tick) }
     // Copies in other apps send no event, so check twice a second while a line needs it.
     if a.watch_clip { sh.every("clip", std.time.millis(500), .ClipCheck) }
+    // A fetch of inflation data is checked every second until it finishes; otherwise
+    // hourly, so a sheet left open picks up a newly published month.
+    sh.every("cpi", if a.cpi_fetching { std.time.seconds(1) } else { std.time.seconds(3600) }, .CpiCheck)
 }
 
 pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native, std.sys.Fs, std.sys.Clock } {
@@ -439,6 +534,10 @@ priv fn handle(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Native
             return
         }
         .Save => { a.save(); return }
+        .CpiCheck => {
+            if a.cpi_fetching { a.finish_cpi() } else { a.refresh_cpi() }
+            return
+        }
         .ClipCheck => {
             if Native.clipboard_change_count() == a.clip_count { return }
             a.calc_rev = a.buf.rev + 1

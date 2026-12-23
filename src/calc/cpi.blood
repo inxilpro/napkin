@@ -1,0 +1,123 @@
+namespace napkin.calc
+
+// US inflation: the Consumer Price Index for All Urban Consumers (BLS series CUUR0000SA0),
+// one value per month. `$100 in 1990` is what $100 then buys now, and `in 2000` after it
+// says the same amount in 2000's dollars.
+
+/// Monthly CPI values from January of `first_year`; a month without a value (October
+/// 2025, lost to the shutdown) is not a number.
+pub struct Cpi {
+    pub first_year: f64 = 1913.0
+    pub values: Vec<f64> = []
+}
+
+/// The CPI for a month (1 to 12) of a year, or not a number when it is unknown.
+pub fn Cpi.month(c: Cpi, year: f64, month: f64) -> f64 {
+    let k = (year - c.first_year) * 12.0 + month - 1.0
+    if k < 0.0 || k >= c.values.len().to_f64() || k != std.f64.floor(k) { return std.f64.NAN }
+    c.values[k.to_u64()]
+}
+
+/// The average CPI over the months of `year` that have one.
+pub fn Cpi.year(c: Cpi, year: f64) -> f64 {
+    let sum: f64 = 0.0
+    let n: f64 = 0.0
+    for m in 1..13 {
+        let x = c.month(year, m.to_f64())
+        if std.f64.is_finite(x) {
+            sum += x
+            n += 1.0
+        }
+    }
+    if n == 0.0 { std.f64.NAN } else { sum / n }
+}
+
+/// The index of the latest month with a value (0 is January of `first_year`), or
+/// `NONE_BRANCH` when there is none.
+pub fn Cpi.latest_index(c: Cpi) -> u64 {
+    let k = c.values.len()
+    while k > 0 {
+        k -= 1
+        if std.f64.is_finite(c.values[k]) { return k }
+    }
+    NONE_BRANCH
+}
+
+/// The latest month's CPI, which `$100 in 1990` converts to.
+pub fn Cpi.latest(c: Cpi) -> f64 {
+    let k = c.latest_index()
+    if k == NONE_BRANCH { std.f64.NAN } else { c.values[k] }
+}
+
+/// The latest month with a value as (year, month), or (0, 0) when there is none.
+pub fn Cpi.latest_month(c: Cpi) -> (f64, f64) {
+    let k = c.latest_index()
+    if k == NONE_BRANCH { return (0.0, 0.0) }
+    (c.first_year + std.f64.floor(k.to_f64() / 12.0), (k % 12).to_f64() + 1.0)
+}
+
+/// Sets one month's value, growing the table as needed.
+pub fn Cpi.set(mut c: Cpi, year: f64, month: f64, value: f64) {
+    let k = (year - c.first_year) * 12.0 + month - 1.0
+    if k < 0.0 || month < 1.0 || month > 12.0 { return }
+    while c.values.len().to_f64() <= k { c.values.push(std.f64.NAN) }
+    c.values[k.to_u64()] = value
+}
+
+/// Reads the cache format `to_text` writes: one `YYYY-MM value` line per month. Other
+/// lines are ignored.
+pub fn Cpi.parse(text: str) -> Cpi {
+    let c = Cpi {}
+    for line in text.split("\n") {
+        let l = line.trim()
+        if l.len() < 9 || l.byte(4) != '-' || l.byte(7) != ' ' { continue }
+        let year = std.num.parse_f64(l[0..4]) ?? std.f64.NAN
+        let month = std.num.parse_f64(l[5..7]) ?? std.f64.NAN
+        let value = std.num.parse_f64(l[8..]) ?? std.f64.NAN
+        if std.f64.is_finite(year) && std.f64.is_finite(month) && std.f64.is_finite(value) { c.set(year, month, value) }
+    }
+    c
+}
+
+/// The table as text, one `YYYY-MM value` line per month that has a value.
+pub fn Cpi.to_text(c: Cpi) -> str {
+    let out: str = "# CPI-U, US city average, all items (BLS CUUR0000SA0)\n"
+    for k in 0..c.values.len() {
+        let x = c.values[k]
+        if !std.f64.is_finite(x) { continue }
+        let year = c.first_year.to_u64() + k / 12
+        let month = k % 12 + 1
+        out.push(std.text.show(year))
+        out.push(if month < 10 { "-0" } else { "-" })
+        out.push(std.text.show(month))
+        out.push(" ")
+        out.push(std.text.show(x))
+        out.push("\n")
+    }
+    out
+}
+
+/// Adds the monthly values in a BLS API response (`"year":"2025","period":"M03",
+/// ...,"value":"319.799"`). Annual averages (`M13`) and missing values (`-`) are skipped.
+/// Returns how many months it read.
+pub fn Cpi.merge_bls(mut c: Cpi, json: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    loop {
+        let y = json.find_from("\"year\":\"", at) ?? json.len()
+        if y >= json.len() { break }
+        let year = std.num.parse_f64(json[y + 8..std.num.min(y + 12, json.len())]) ?? std.f64.NAN
+        let p = json.find_from("\"period\":\"M", y) ?? json.len()
+        let v = json.find_from("\"value\":\"", y) ?? json.len()
+        if p >= json.len() || v >= json.len() { break }
+        let month = std.num.parse_f64(json[p + 11..std.num.min(p + 13, json.len())]) ?? std.f64.NAN
+        let end = json.find_from("\"", v + 9) ?? json.len()
+        let value = std.num.parse_f64(json[v + 9..end]) ?? std.f64.NAN
+        if std.f64.is_finite(year) && month >= 1.0 && month <= 12.0 && std.f64.is_finite(value) {
+            c.set(year, month, value)
+            n += 1
+        }
+        at = end
+    }
+    n
+}

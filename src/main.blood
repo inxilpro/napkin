@@ -18,6 +18,12 @@ pub extern service Native {
     priv fn copy_snapshot(path: [u8], y: f32, h: f32, win_h: f32) -> i32 = "napkin_copy_snapshot"
     /// Adds Napkin's own items to the menus pkg/ui builds (Edit > Copy as Markdown).
     priv fn install_menus() -> i32 = "napkin_install_menus"
+    /// Writes the path of a resource in the app bundle into `out`; 0 when there is none.
+    priv fn resource_path(name: [u8], mut out: [u8]) -> u64 = "napkin_resource_path"
+    /// Fetches `url` in the background, writing a successful response to `path`.
+    priv fn http_get(url: [u8], path: [u8]) -> i32 = "napkin_http_get"
+    /// Fetches started by `http_get` that have not finished.
+    priv fn http_pending() -> i32 = "napkin_http_pending"
 }
 
 pub fn main() -> u8 {

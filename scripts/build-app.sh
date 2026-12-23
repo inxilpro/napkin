@@ -62,6 +62,10 @@ xcrun actool "$ROOT/mac/Napkin.icon" --compile "$APP/Contents/Resources" --app-i
   --platform macosx --target-device mac --minimum-deployment-target 15.0 \
   --output-partial-info-plist "$OUT/icon-info.plist" >/dev/null
 ditto "$SPARKLE_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+# Inflation data (`$100 in 1990`): the latest from the BLS, or the committed copy when the
+# BLS can't be reached. The app refetches recent months only once newer ones are due.
+cp "$ROOT/mac/CPI.txt" "$APP/Contents/Resources/CPI.txt"
+"$ROOT/scripts/fetch-cpi.sh" "$APP/Contents/Resources/CPI.txt" || true
 
 echo "Signing with identity: $SIGN_ID"
 SIGN_FLAGS=(--force --sign "$SIGN_ID")

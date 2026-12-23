@@ -429,3 +429,41 @@ test "a sheet copies as Markdown" {
     let md = markdown(text, calculate(v, text, -1.0))
     assert md == "```\n1\tn = [1, 2]    2 values\n2\tprice = €4    €4.00\n3\n4\tn × 3\n4a\t  n = 1       3\n4b\t  n = 2       6\n```\n"
 }
+
+priv fn priced(text: str) -> str {
+    // A year of 100 and 110, then 200: 2020 averages 105, and 2021-01 is the latest month.
+    let cpi = Cpi.parse("# test\n2020-01 100\n2020-02 110\n2021-01 200\n")
+    let rs = calculate_here(Vocab.standard(), text, Here { cpi })
+    let out: str = ""
+    for i in 0..rs.len() {
+        if i > 0 { out.push(" | ") }
+        out.push(rs[i].answer)
+    }
+    out
+}
+
+test "dollars adjust for inflation" {
+    // $100 in 2020 is 100 × 200 / 105 of the latest month's dollars.
+    assert priced("$100 in 2020") == "$190.48"
+    assert priced("$100 in Feb 2020") == "$181.82"
+    assert priced("$100 in 2021 dollars") == "$100.00"
+    // A second `in` says the same amount in that time's dollars.
+    assert priced("$100 in 2021 in 2020") == "$52.50"
+    assert priced("x = $100 in Jan 2020\nx in Feb 2020\nx + $10\nx / 2\nx / ($100 in 2021)") == "$200.00 | $110.00 | $210.00 | $100.00 | 2"
+    // Without data for then, or for something other than dollars, there is no answer.
+    assert priced("$100 in 1999") == ""
+    assert priced("€100 in 2020") == ""
+    assert answer("$100 in 2020") == ""
+}
+
+test "BLS responses merge into the CPI table" {
+    let c = Cpi {}
+    let json = """
+        {"data":[{"year":"2025","period":"M11","periodName":"November","value":"324.122","footnotes":[{}]},{"year":"2025","period":"M10","value":"-"},{"year":"2025","period":"M13","value":"322.0"},{"year":"1913","period":"M01","value":"9.8"}]}
+        """
+    assert c.merge_bls(json) == 2
+    assert c.latest_month() == (2025.0, 11.0)
+    assert c.month(1913.0, 1.0) == 9.8
+    assert std.f64.is_nan(c.month(2025.0, 10.0))
+    assert Cpi.parse(c.to_text()).latest() == 324.122
+}
